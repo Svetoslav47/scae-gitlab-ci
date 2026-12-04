@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Creates (or renews) the local certificate authority and GitLab's HTTPS certificate in
+# .secrets/tls/. Called by bootstrap.sh; prints "renewed" if it wrote a new certificate.
+#
+# The CA is name-constrained: it can only issue certificates for localhost, GITLAB_HOST,
+# the "gitlab" service name and 127.0.0.0/8. If its key ever leaked, it still couldn't be
+# used to impersonate any real website, which makes trusting it in a browser low-risk.
+#
+# OpenSSL runs inside the GitLab image (which bundles OpenSSL 3), so the result is the same
+# on every host, whatever openssl version the host has (macOS ships LibreSSL).
+# shellcheck source=scripts/lib.sh
+source "$(dirname "$0")/lib.sh"
+load_env
+
+tls_dir="$SECRETS_DIR/tls"
+(umask 077; mkdir -p "$tls_dir")
+
+docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+  -v "$tls_dir:/tls" -e GITLAB_HOST="${GITLAB_HOST:-localhost}" \
+  --entrypoint bash "gitlab/gitlab-ce:$GITLAB_VERSION" -s <<'EOF'
+set -euo pipefail
+umask 077
+openssl=/opt/gitlab/embedded/bin/openssl
+cd /tls
+
+names="localhost gitlab"
+[ "$GITLAB_HOST" = localhost ] || names="$names $GITLAB_HOST"
+
+# CA: valid ~2 years. Recreated only if missing or expiring within 30 days.
+if [ ! -s ca.key ] || ! $openssl x509 -in ca.crt -noout -checkend 2592000 >/dev/null 2>&1; then
+  constraints="critical,permitted;IP:127.0.0.0/255.0.0.0"
+  for n in $names; do constraints="$constraints,permitted;DNS:$n"; done
+  $openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout ca.key -out ca.crt -days 825 -subj "/CN=scae-gitlab local CA" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -addext "nameConstraints=$constraints" 2>/dev/null
+  rm -f gitlab.crt   # a new CA means a new server certificate
+fi
+
+# Server certificate: valid 397 days, the most browsers accept. Renewed within 30 days of
+# expiry, or when the names it must cover have changed.
+san="IP:127.0.0.1"
+for n in $names; do san="$san,DNS:$n"; done
+current_san=$($openssl x509 -in gitlab.crt -noout -ext subjectAltName 2>/dev/null | tail -n 1 | tr -d ' ' || true)
+wanted_san=$(printf '%s' "$san" | sed 's/IP:/IPAddress:/g')
+if [ ! -s gitlab.key ] || ! $openssl x509 -in gitlab.crt -noout -checkend 2592000 >/dev/null 2>&1 ||
+   [ "$(printf '%s' "$current_san" | tr ',' '\n' | sort | tr '\n' ',')" != \
+     "$(printf '%s' "$wanted_san" | tr ',' '\n' | sort | tr '\n' ',')" ]; then
+  $openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout gitlab.key -out gitlab.csr -subj "/CN=$GITLAB_HOST" 2>/dev/null
+  printf '%s\n' "subjectAltName=$san" "extendedKeyUsage=serverAuth" \
+    "keyUsage=critical,digitalSignature" "basicConstraints=critical,CA:FALSE" > gitlab.ext
+  $openssl x509 -req -in gitlab.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+    -days 397 -extfile gitlab.ext -out gitlab.crt 2>/dev/null
+  rm -f gitlab.csr gitlab.ext
+  echo renewed
+fi
+# Certificates are public; only the keys stay private. (The runner reads ca.crt as a root
+# user without capabilities, which can't read another user's 0600 file.)
+chmod 644 ca.crt gitlab.crt
+EOF

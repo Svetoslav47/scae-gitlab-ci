@@ -35,7 +35,7 @@ destroy: ## Delete containers AND all data (GitLab, Runner registration, CI cach
 	-docker container rm -f $$(docker container ls -aq --filter label=$(RUNNER_LABEL)) 2>/dev/null
 	-docker volume rm $$(docker volume ls -q --filter label=$(RUNNER_LABEL)) 2>/dev/null
 	rm -rf .secrets
-	@echo "Done. .env (with the root password) is kept; delete it for a completely fresh start."
+	@echo "Done. A new root password is generated on the next make up. .env is kept."
 
 purge: destroy ## destroy, then also remove the images this setup pulled (several GB)
 	-docker image rm $$(docker image ls -q --filter reference='gitlab/gitlab-ce' --filter reference='gitlab/gitlab-runner') 2>/dev/null

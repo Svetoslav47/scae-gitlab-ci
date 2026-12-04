@@ -5,6 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SECRETS_DIR="$ROOT_DIR/.secrets"
+CA_FILE="$SECRETS_DIR/tls/ca.crt"
 TOKEN_FILE="$SECRETS_DIR/admin-token"
 DEMO_PROJECT="root/scae-demo"
 TOKEN_NAME="scae-automation"
@@ -35,17 +36,20 @@ load_env() {
   # shellcheck disable=SC1091
   . ./.env
   set +a
-  GITLAB_URL="http://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}"
+  GITLAB_URL="https://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}"
   API="$GITLAB_URL/api/v4"
 }
+
+# curl against GitLab, trusting only the local CA (never --insecure).
+gcurl() { curl --cacert "$CA_FILE" "$@"; }
 
 # Waits until GitLab serves its sign-in page from the host. The container's own health
 # check turns green a little before the web app answers, so this is the real readiness signal.
 wait_for_gitlab() {
   local timeout=${1:-600} waited=0
-  curl -sf -o /dev/null "$GITLAB_URL/users/sign_in" && return 0
+  gcurl -sf -o /dev/null "$GITLAB_URL/users/sign_in" && return 0
   log "Waiting for GitLab at $GITLAB_URL (the first start takes a few minutes)"
-  until curl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; do
+  until gcurl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; do
     sleep 5; waited=$((waited + 5))
     [ "$waited" -lt "$timeout" ] || die "GitLab not ready after ${timeout}s; see 'docker compose logs gitlab'"
   done
@@ -57,7 +61,7 @@ api() {
   local method=$1 path=$2; shift 2
   local out code
   for _ in 1 2 3 4 5 6; do
-    out=$(curl -sS -X "$method" -H "PRIVATE-TOKEN: $(cat "$TOKEN_FILE")" \
+    out=$(gcurl -sS -X "$method" -H "PRIVATE-TOKEN: $(cat "$TOKEN_FILE")" \
       -w $'\n%{http_code}' "$API$path" "$@") || true
     code=${out##*$'\n'}
     case $code in
@@ -74,7 +78,7 @@ api() {
 # (needs no password or UI) and revokes the previous ones with the same name.
 ensure_admin_token() {
   if [ -s "$TOKEN_FILE" ] &&
-     curl -sf -o /dev/null -H "PRIVATE-TOKEN: $(cat "$TOKEN_FILE")" "$API/user"; then
+     gcurl -sf -o /dev/null -H "PRIVATE-TOKEN: $(cat "$TOKEN_FILE")" "$API/user"; then
     return 0
   fi
   log "Creating an admin API token (stored in .secrets/admin-token, valid 7 days)"
@@ -103,6 +107,12 @@ wait_for_pipeline() {
     [ "$waited" -lt 600 ] || { status="timeout"; break; }
   done
   printf '%s' "$status"
+}
+
+# Live check: the Runner contacts GitLab right now, with its current URL, CA and token.
+# (GitLab's "online" badge only says the runner checked in within the last hour or so.)
+runner_verified() {
+  docker compose exec -T runner gitlab-runner verify 2>&1 | grep -q 'is valid'
 }
 
 online_runner_count() {

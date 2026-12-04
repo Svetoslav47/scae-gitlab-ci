@@ -24,10 +24,11 @@ containers_running() {
   running=$(docker compose ps --status running --services)
   grep -qx gitlab <<<"$running" && grep -qx runner <<<"$running"
 }
-gitlab_reachable() { curl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; }
-runner_online()    { [ "$(online_runner_count)" -ge 1 ]; }
+gitlab_reachable() { gcurl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; }
+runner_online()    { [ "$(online_runner_count)" -ge 1 ] && runner_verified; }
+one_runner()       { [ "$(api GET '/runners/all?per_page=100' | jq length)" -eq 1 ]; }
 has_ci_file()      { api GET "/projects/$pid/repository/files/.gitlab-ci.yml?ref=main" >/dev/null; }
-last_pipeline_ok() { [ "$(api GET "/projects/$pid/pipelines?per_page=1" | jq -r '.[0].status')" = success ]; }
+last_pipeline_ok() { [ "$(api GET "/projects/$pid/pipelines?ref=main&per_page=1" | jq -r '.[0].status')" = success ]; }
 
 new_pipeline_ok() {
   local id status
@@ -48,10 +49,94 @@ snapshot() {
     '{users: $users, project: $project, commit: $commit, pipelines: $pipelines, runners: $runners}'
 }
 
+# --- Security ------------------------------------------------------------------------------
+setting() { api GET /application/settings | jq -r ".$1"; }
+signup_off()           { [ "$(setting signup_enabled)" = false ]; }
+registration_tokens_off() { [ "$(setting allow_runner_registration_token)" = false ]; }
+git_password_off()     { [ "$(setting password_authentication_enabled_for_git)" = false ]; }
+https_trusted()  { gcurl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; }
+# Without the local CA the certificate must be rejected (curl exit 60), proving it's real TLS
+# checked against that CA, not something any client would accept.
+https_untrusted_rejected() {
+  local rc=0; curl -s -o /dev/null "$GITLAB_URL/users/sign_in" || rc=$?; [ "$rc" -eq 60 ]
+}
+plain_http_refused() {
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}/")" = 400 ]
+}
+no_password_in_env() {
+  ! docker inspect "$(docker compose ps -q gitlab)" --format '{{range .Config.Env}}{{println .}}{{end}}' |
+    grep -qi password
+}
+ports_on_loopback() { # every published port is bound to 127.0.0.1
+  local ips
+  # shellcheck disable=SC2016 # a Go template, not shell
+  ips=$(docker compose ps -q | xargs docker inspect \
+    --format '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}} {{end}}{{end}}')
+  [ -n "$(tr -d ' \n' <<<"$ips")" ] && ! tr ' ' '\n' <<<"$ips" | grep -v '^$' | grep -qvx 127.0.0.1
+}
+
+# A pipeline on a throwaway branch that checks, from inside real CI jobs, what the Runner
+# promises: the "probe" job must pass, and the job with an unlisted image must be refused.
+# shellcheck disable=SC2016 # expanded by the CI job's shell, not here
+PROBE_CI='probe:
+  image: alpine:3
+  script:
+    - capeff=$(awk "/^CapEff/ {print \$2}" /proc/self/status)
+    - echo "CapEff=$capeff"
+    - test $(( 0x$capeff & (1 << 21) )) -eq 0     # no CAP_SYS_ADMIN, so not privileged
+    - test $(( 0x$capeff & (1 << 13) )) -eq 0     # no CAP_NET_RAW
+    - grep -Eq "^NoNewPrivs:[[:space:]]+1" /proc/self/status
+    - test ! -e /var/run/docker.sock              # no access to the host Docker
+    - test "$(cat /sys/fs/cgroup/memory.max)" != max   # memory is capped
+unlisted-image:
+  image: ubuntu:24.04
+  script:
+    - echo "this must never run"'
+
+run_probe() {
+  local branch=security-probe sha pipeline jobs probe unlisted trace
+  api DELETE "/projects/$pid/repository/branches/$branch" >/dev/null 2>&1 || true
+  sha=$(jq -n --arg b "$branch" --arg ci "$PROBE_CI" '{
+      branch: $b, start_branch: "main", commit_message: "Security probe (make verify)",
+      actions: [{action: "update", file_path: ".gitlab-ci.yml", content: $ci}]}' |
+    api POST "/projects/$pid/repository/commits" -H 'Content-Type: application/json' --data @- | jq -r .id)
+  for _ in $(seq 1 24); do
+    pipeline=$(api GET "/projects/$pid/pipelines?sha=$sha" | jq -r '.[0].id // empty')
+    [ -n "$pipeline" ] && break
+    sleep 5
+  done
+  [ -n "$pipeline" ] || return 1
+  wait_for_pipeline "$pid" "$pipeline" >/dev/null
+  jobs=$(api GET "/projects/$pid/pipelines/$pipeline/jobs")
+  probe=$(jq -r '.[] | select(.name == "probe") | .status' <<<"$jobs")
+  unlisted=$(jq -r '.[] | select(.name == "unlisted-image") | .id' <<<"$jobs")
+  trace=$(api GET "/projects/$pid/jobs/$unlisted/trace")
+  api DELETE "/projects/$pid/repository/branches/$branch" >/dev/null 2>&1 || true
+  printf '     probe pipeline #%s (%s)\n' "$pipeline" "$GITLAB_URL/$DEMO_PROJECT/-/pipelines/$pipeline"
+  PROBE_OK=$([ "$probe" = success ] && echo yes || echo no)
+  UNLISTED_REFUSED=$(grep -qi 'not present on list of allowed images' <<<"$trace" && echo yes || echo no)
+}
+
+security_checks() {
+  check "HTTPS certificate verifies against the local CA" https_trusted
+  check "Without the local CA, the certificate is rejected" https_untrusted_rejected
+  check "Plain HTTP is refused" plain_http_refused
+  check "Public sign-up is off" signup_off
+  check "Old-style runner registration tokens are off" registration_tokens_off
+  check "Git over HTTPS refuses account passwords (tokens only)" git_password_off
+  check "Root password is not in the GitLab container's environment" no_password_in_env
+  check "Published ports are bound to 127.0.0.1 only" ports_on_loopback
+  run_probe
+  check "CI job: unprivileged, no NET_RAW, no-new-privileges, no Docker socket, memory capped" \
+    test "${PROBE_OK:-no}" = yes
+  check "CI job with an image outside the allowed list is refused" test "${UNLISTED_REFUSED:-no}" = yes
+}
+
 core_checks() {
   check "GitLab and Runner containers are running" containers_running
   check "GitLab answers at $GITLAB_URL" gitlab_reachable
   check "Runner is registered and online" runner_online
+  check "Exactly one runner is registered" one_runner
   check "Demo project $DEMO_PROJECT has a .gitlab-ci.yml" has_ci_file
   check "Latest demo pipeline passed" last_pipeline_ok
 }
@@ -82,6 +167,10 @@ if $restart; then
   done
   core_checks
 fi
+
+echo
+echo "Security"
+security_checks
 
 echo
 echo "Running a fresh pipeline on the Runner"

@@ -16,17 +16,23 @@ services:
         from_file('/omnibus_config.rb');
         require 'digest';
         File.write('/etc/gitlab/applied-config.sha256', Digest::SHA256.file('/omnibus_config.rb').hexdigest + "\n")
-      GITLAB_EXTERNAL_URL: http://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
+      GITLAB_EXTERNAL_URL: https://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
       GITLAB_SSH_PORT: ${GITLAB_SSH_PORT:-2424}
       PUMA_WORKER_PROCESSES: ${PUMA_WORKER_PROCESSES:-0}
       SIDEKIQ_CONCURRENCY: ${SIDEKIQ_CONCURRENCY:-10}
-      # Used only on the very first start, to create the root user.
-      GITLAB_ROOT_PASSWORD: ${GITLAB_ROOT_PASSWORD:?set GITLAB_ROOT_PASSWORD in .env}
     ports:
       # Bound to loopback: reachable from this machine only.
       # GitLab listens on the same port it advertises in external_url, so both sides match.
       - "127.0.0.1:${GITLAB_HTTP_PORT:-8929}:${GITLAB_HTTP_PORT:-8929}"
       - "127.0.0.1:${GITLAB_SSH_PORT:-2424}:22"
+    secrets:
+      # The root password, used only on the very first start (see config/gitlab.rb). Passed as
+      # a read-only file rather than an environment variable, which anyone who can run
+      # `docker inspect` could read for the container's whole life.
+      - root_password
+      # HTTPS certificate and key from the local CA (scripts/tls.sh).
+      - tls_cert
+      - tls_key
     volumes:
       - ./config/gitlab.rb:/omnibus_config.rb:ro
       - gitlab-config:/etc/gitlab        # gitlab.rb state + gitlab-secrets.json (back this up)
@@ -41,6 +47,10 @@ services:
     mem_limit: ${GITLAB_MEMORY_LIMIT:-4g}
     memswap_limit: ${GITLAB_MEMORY_LIMIT:-4g}
     # The image ships a HEALTHCHECK (/opt/gitlab/bin/gitlab-healthcheck); the runner waits for it.
+    security_opt:
+      # No process can gain privileges through setuid binaries. GitLab's own services switch
+      # users with runit's chpst, which doesn't rely on setuid, so nothing needs it.
+      - no-new-privileges:true
 
   runner:
     image: gitlab/gitlab-runner:alpine-${RUNNER_VERSION:?set RUNNER_VERSION in .env}
@@ -52,6 +62,8 @@ services:
     # own limits (JOB_MEMORY_LIMIT), so they don't count against this.
     mem_limit: 256m
     memswap_limit: 256m
+    secrets:
+      - gitlab_ca                        # the local CA: the only one trusted for GitLab
     volumes:
       - runner-config:/etc/gitlab-runner # config.toml with the runner's auth token
       # The Docker executor starts each job in its own container through the host's Docker.
@@ -61,6 +73,26 @@ services:
       # The image declares /home/gitlab-runner as a VOLUME; nothing there needs to persist,
       # and without this every re-creation leaves an orphaned anonymous volume behind.
       - /home/gitlab-runner
+      - /tmp
+    # The runner only talks to GitLab and the Docker socket, and writes its config volume.
+    # Everything else is locked down: read-only filesystem, no Linux capabilities, no
+    # privilege gain. (This limits the runner process, not what the socket allows; see README.)
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+secrets:
+  # All created by `make up` and git-ignored.
+  root_password:
+    file: .secrets/root-password
+  tls_cert:
+    file: .secrets/tls/gitlab.crt
+  tls_key:
+    file: .secrets/tls/gitlab.key
+  gitlab_ca:
+    file: .secrets/tls/ca.crt
 
 networks:
   default:

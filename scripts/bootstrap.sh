@@ -11,15 +11,37 @@ source "$(dirname "$0")/lib.sh"
 require_tools
 
 if [ ! -f .env ]; then
-  log "Creating .env from .env.example with a random root password"
-  password=$(openssl rand -base64 24 | tr -d '/+=')
-  (umask 077; sed "s|^GITLAB_ROOT_PASSWORD=.*|GITLAB_ROOT_PASSWORD=$password|" .env.example > .env)
+  log "Creating .env from .env.example"
+  cp .env.example .env
 fi
 load_env
-[ -n "${GITLAB_ROOT_PASSWORD:-}" ] || die "GITLAB_ROOT_PASSWORD is empty in .env"
+
+# The root password lives in .secrets/root-password (mode 600, git-ignored) and reaches
+# GitLab as a Compose secret. Setups from before this change kept it in .env; move it over.
+(umask 077; mkdir -p "$SECRETS_DIR")
+if [ ! -s "$SECRETS_DIR/root-password" ]; then
+  if [ -n "${GITLAB_ROOT_PASSWORD:-}" ]; then
+    log "Moving the root password from .env to .secrets/root-password"
+    (umask 077; printf '%s\n' "$GITLAB_ROOT_PASSWORD" > "$SECRETS_DIR/root-password")
+  else
+    log "Generating a root password in .secrets/root-password"
+    (umask 077; openssl rand -base64 24 | tr -d '/+=' > "$SECRETS_DIR/root-password")
+  fi
+fi
+if grep -q '^GITLAB_ROOT_PASSWORD=' .env; then
+  sed -i.bak '/^GITLAB_ROOT_PASSWORD=/d' .env && rm -f .env.bak
+fi
+
+# HTTPS certificate from the local CA (see scripts/tls.sh). A renewed certificate is a new
+# file, which the running containers don't see, so they are re-created to pick it up.
+recreate=()
+if [ -n "$(scripts/tls.sh)" ]; then
+  log "Created a new HTTPS certificate in .secrets/tls/"
+  recreate=(--force-recreate)
+fi
 
 log "Starting containers"
-docker compose up -d --wait --wait-timeout 900
+docker compose up -d ${recreate[@]+"${recreate[@]}"} --wait --wait-timeout 900
 wait_for_gitlab
 
 # GitLab reads config/gitlab.rb only when it starts, and editing the file doesn't restart
@@ -36,13 +58,29 @@ fi
 
 ensure_admin_token
 
+# --- Instance settings --------------------------------------------------------------------
+# Stored in GitLab's database, not gitlab.rb, so they're enforced through the API on every
+# run. Anything changed by hand in the Admin area is put back.
+log "Applying instance security settings"
+api PUT /application/settings \
+  --data signup_enabled=false \
+  --data require_admin_approval_after_user_signup=true \
+  --data allow_runner_registration_token=false \
+  --data password_authentication_enabled_for_git=false \
+  --data default_project_visibility=private \
+  --data default_group_visibility=private \
+  --data default_snippet_visibility=private \
+  --data 'restricted_visibility_levels[]=public' >/dev/null
+
 # --- Runner -------------------------------------------------------------------------------
 # Every setting of the registered runner. config.toml is written by `register` and holds the
 # runner's token, so it isn't kept in git; instead, a fingerprint of these settings is stored
 # next to it, and a change in .env or here leads to a fresh registration.
 runner_settings=(
-  --url "http://gitlab:${GITLAB_HTTP_PORT:-8929}"
-  --clone-url "http://gitlab:${GITLAB_HTTP_PORT:-8929}"
+  --url "https://gitlab:${GITLAB_HTTP_PORT:-8929}"
+  --clone-url "https://gitlab:${GITLAB_HTTP_PORT:-8929}"
+  # Trust only the local CA for GitLab; jobs get the same file for cloning and artifacts.
+  --tls-ca-file /run/secrets/gitlab_ca
   --executor docker
   --docker-image alpine:3
   --docker-network-mode scae-gitlab
@@ -51,9 +89,27 @@ runner_settings=(
   --docker-memory "${JOB_MEMORY_LIMIT:-1g}"
   --docker-memory-swap "${JOB_MEMORY_LIMIT:-1g}"
   --docker-cpus "${JOB_CPUS:-1.5}"
+  # Jobs run unprivileged (no access to host devices, no nested Docker), can't gain new
+  # privileges through setuid binaries, and can't craft raw packets on the network.
+  --docker-privileged=false
+  --docker-security-opt no-new-privileges:true
+  --docker-cap-drop NET_RAW
+  # Jobs can't ask for "always pull" tricks or pull policies beyond this one.
+  --docker-pull-policy if-not-present
+  --docker-allowed-pull-policies if-not-present
 )
+# Only images (and service images) from this list may run. A job asking for anything else
+# fails before it starts.
+IFS=',' read -r -a allowed_images <<<"${JOB_ALLOWED_IMAGES:-alpine:*,node:*}"
+for image in "${allowed_images[@]}"; do
+  runner_settings+=(--docker-allowed-images "$image" --docker-allowed-services "$image")
+done
+# A job that runs longer than this is stopped, whatever its own timeout says.
+runner_max_timeout=${RUNNER_MAX_TIMEOUT:-3600}
+
 settings_file=/etc/gitlab-runner/scae-settings.sha256
-wanted=$(printf '%s\n' "${runner_settings[@]}" | docker compose exec -T runner sha256sum | cut -d' ' -f1)
+wanted=$(printf '%s\n' "${runner_settings[@]}" "max-timeout=$runner_max_timeout" |
+  docker compose exec -T runner sha256sum | cut -d' ' -f1)
 
 runner_registered() {
   docker compose exec -T runner grep -q '^\[\[runners\]\]' /etc/gitlab-runner/config.toml 2>/dev/null
@@ -67,8 +123,14 @@ fi
 if runner_registered &&
    [ "$(docker compose exec -T runner cat "$settings_file" 2>/dev/null)" != "$wanted" ]; then
   log "Runner settings changed; registering it again"
-  # Also removes the old runner from GitLab, using its token.
-  docker compose exec -T runner gitlab-runner unregister --all-runners >/dev/null 2>&1
+  # Deletes the old runner in GitLab by its ID (admin API), then clears the local
+  # registration. `gitlab-runner unregister` isn't used: it needs the old settings to still
+  # reach GitLab, which is exactly what may have changed (e.g. http:// to https://).
+  for id in $(docker compose exec -T runner awk '$1 == "id" {print $3}' /etc/gitlab-runner/config.toml); do
+    api DELETE "/runners/$id" >/dev/null 2>&1 || true
+  done
+  docker compose exec -T runner sh -c \
+    "printf 'concurrent = 1\ncheck_interval = 0\n' > /etc/gitlab-runner/config.toml"
 fi
 
 if runner_registered; then
@@ -78,7 +140,8 @@ else
   runner_token=$(api POST /user/runners \
     --data runner_type=instance_type \
     --data description=docker-runner \
-    --data run_untagged=true | jq -r .token)
+    --data run_untagged=true \
+    --data maximum_timeout="$runner_max_timeout" | jq -r .token)
   if ! out=$(docker compose exec -T runner gitlab-runner register --non-interactive \
       --token "$runner_token" "${runner_settings[@]}" 2>&1); then
     printf '%s\n' "$out" >&2
@@ -92,12 +155,21 @@ fi
 docker compose exec -T runner sed -i \
   "s/^concurrent = .*/concurrent = ${RUNNER_CONCURRENT:-2}/" /etc/gitlab-runner/config.toml
 
-for _ in $(seq 1 24); do
-  [ "$(online_runner_count)" -ge 1 ] && break
+for _ in $(seq 1 12); do
+  runner_verified && break
   sleep 5
 done
-[ "$(online_runner_count)" -ge 1 ] || die "the Runner did not come online; see 'docker compose logs runner'"
-log "Runner online"
+runner_verified || die "the Runner can't reach GitLab with its settings; see 'docker compose logs runner'"
+
+# This setup owns every instance runner named docker-runner. Any other than the one in use
+# is left over from an earlier registration, so remove it.
+current_id=$(docker compose exec -T runner awk '$1 == "id" {print $3}' /etc/gitlab-runner/config.toml)
+for id in $(api GET '/runners/all?type=instance_type&per_page=100' |
+            jq -r --argjson keep "$current_id" '.[] | select(.description == "docker-runner" and .id != $keep) | .id'); do
+  log "Removing leftover runner $id"
+  api DELETE "/runners/$id" >/dev/null
+done
+log "Runner online: it reached GitLab just now with its current settings"
 
 # --- Demo project -------------------------------------------------------------------------
 if ! api GET "/projects/${DEMO_PROJECT//\//%2F}" >/dev/null 2>&1; then
@@ -111,8 +183,9 @@ fi
 # up in the process list or get saved in a remote's config.
 auth=$(printf 'oauth2:%s' "$(cat "$TOKEN_FILE")" | base64 | tr -d '\n')
 git_auth() {
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
-    GIT_CONFIG_VALUE_0="Authorization: Basic $auth" git -C "$workdir" "$@"
+  GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader \
+    GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+    GIT_CONFIG_KEY_1=http.sslCAInfo GIT_CONFIG_VALUE_1="$CA_FILE" git -C "$workdir" "$@"
 }
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
@@ -157,7 +230,7 @@ cat <<EOF
 
 GitLab is ready.
   URL:       $GITLAB_URL
-  Sign in:   root / GITLAB_ROOT_PASSWORD from .env
+  Sign in:   root / password in .secrets/root-password
   Pipeline:  $GITLAB_URL/$DEMO_PROJECT/-/pipelines/$pipeline  ($status)
 
 Check everything with:  make verify

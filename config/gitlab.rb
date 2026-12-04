@@ -4,6 +4,21 @@
 external_url ENV.fetch('GITLAB_EXTERNAL_URL')
 gitlab_rails['gitlab_shell_ssh_port'] = ENV.fetch('GITLAB_SSH_PORT').to_i
 
+# Root password for the first start only (when the database is created). It arrives as a
+# Compose secret file, not an environment variable; see compose.yaml.
+gitlab_rails['initial_root_password'] = File.read('/run/secrets/root_password').strip
+
+# HTTPS with a certificate from the local CA (scripts/tls.sh), delivered as Compose secrets.
+# external_url starts with https://, which would otherwise make GitLab try Let's Encrypt;
+# that can't work for localhost. In production: a real certificate, from Let's Encrypt or a
+# reverse proxy.
+nginx['ssl_certificate'] = '/run/secrets/tls_cert'
+nginx['ssl_certificate_key'] = '/run/secrets/tls_key'
+letsencrypt['enable'] = false
+# HSTS would make the browser insist on HTTPS for *every* site on "localhost", whatever the
+# port, which breaks other local development servers. Turn it back on in production.
+nginx['hsts_max_age'] = 0
+
 # ---------------------------------------------------------------------------------------
 # Memory: tuned for a small team on a host with 8 GB RAM shared with other services.
 # Based on GitLab's "Running GitLab in a memory-constrained environment" guide.
