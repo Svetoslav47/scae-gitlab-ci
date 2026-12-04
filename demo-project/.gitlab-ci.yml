@@ -1,0 +1,22 @@
+default:
+  image: node:26-alpine
+  interruptible: true
+
+stages:
+  - test
+  - build
+
+test:
+  stage: test
+  script:
+    - node --version
+    - npm test
+
+build:
+  stage: build
+  script:
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 week

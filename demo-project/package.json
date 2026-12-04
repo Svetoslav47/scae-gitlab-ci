@@ -1,0 +1,11 @@
+{
+  "name": "scae-demo",
+  "version": "1.0.0",
+  "description": "Tiny app used to prove the CI pipeline works",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test",
+    "build": "node build.js"
+  }
+}

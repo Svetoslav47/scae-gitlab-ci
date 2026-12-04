@@ -1,0 +1,56 @@
+# Self-hosted GitLab CE + GitLab Runner.
+# Per-machine values live in .env (copy .env.example). Nothing here needs editing to move hosts.
+
+name: scae-gitlab
+
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:${GITLAB_VERSION:?set GITLAB_VERSION in .env}
+    hostname: gitlab
+    restart: unless-stopped
+    environment:
+      # gitlab.rb is kept in git and read on every start, so config changes are reviewable.
+      GITLAB_OMNIBUS_CONFIG: "from_file('/omnibus_config.rb')"
+      GITLAB_EXTERNAL_URL: http://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
+      GITLAB_SSH_PORT: ${GITLAB_SSH_PORT:-2424}
+      # Used only on the very first start, to create the root user.
+      GITLAB_ROOT_PASSWORD: ${GITLAB_ROOT_PASSWORD:?set GITLAB_ROOT_PASSWORD in .env}
+    ports:
+      # Bound to loopback: reachable from this machine only.
+      # GitLab listens on the same port it advertises in external_url, so both sides match.
+      - "127.0.0.1:${GITLAB_HTTP_PORT:-8929}:${GITLAB_HTTP_PORT:-8929}"
+      - "127.0.0.1:${GITLAB_SSH_PORT:-2424}:22"
+    volumes:
+      - ./config/gitlab.rb:/omnibus_config.rb:ro
+      - gitlab-config:/etc/gitlab        # gitlab.rb state + gitlab-secrets.json (back this up)
+      - gitlab-data:/var/opt/gitlab      # repositories, database, uploads, artifacts
+      - gitlab-logs:/var/log/gitlab
+    shm_size: 256m                       # recommended by GitLab's Docker docs (Prometheus/Puma use /dev/shm)
+    # The image ships a HEALTHCHECK (/opt/gitlab/bin/gitlab-healthcheck); the runner waits for it.
+
+  runner:
+    image: gitlab/gitlab-runner:alpine-${RUNNER_VERSION:?set RUNNER_VERSION in .env}
+    restart: unless-stopped
+    depends_on:
+      gitlab:
+        condition: service_healthy
+    volumes:
+      - runner-config:/etc/gitlab-runner # config.toml with the runner's auth token
+      # The Docker executor starts each job in its own container through the host's Docker.
+      # This gives the runner root-equivalent access to the host; see README "Security".
+      - /var/run/docker.sock:/var/run/docker.sock
+    tmpfs:
+      # The image declares /home/gitlab-runner as a VOLUME; nothing there needs to persist,
+      # and without this every re-creation leaves an orphaned anonymous volume behind.
+      - /home/gitlab-runner
+
+networks:
+  default:
+    # Fixed name so the runner can attach job containers to it (network_mode in config.toml).
+    name: scae-gitlab
+
+volumes:
+  gitlab-config:
+  gitlab-data:
+  gitlab-logs:
+  runner-config:
