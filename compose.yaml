@@ -10,9 +10,16 @@ services:
     restart: unless-stopped
     environment:
       # gitlab.rb is kept in git and read on every start, so config changes are reviewable.
-      GITLAB_OMNIBUS_CONFIG: "from_file('/omnibus_config.rb')"
+      # Its fingerprint is recorded at the same time, so `make up` can tell whether the
+      # running GitLab has the current file or needs a restart.
+      GITLAB_OMNIBUS_CONFIG: >-
+        from_file('/omnibus_config.rb');
+        require 'digest';
+        File.write('/etc/gitlab/applied-config.sha256', Digest::SHA256.file('/omnibus_config.rb').hexdigest + "\n")
       GITLAB_EXTERNAL_URL: http://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
       GITLAB_SSH_PORT: ${GITLAB_SSH_PORT:-2424}
+      PUMA_WORKER_PROCESSES: ${PUMA_WORKER_PROCESSES:-0}
+      SIDEKIQ_CONCURRENCY: ${SIDEKIQ_CONCURRENCY:-10}
       # Used only on the very first start, to create the root user.
       GITLAB_ROOT_PASSWORD: ${GITLAB_ROOT_PASSWORD:?set GITLAB_ROOT_PASSWORD in .env}
     ports:
@@ -25,7 +32,14 @@ services:
       - gitlab-config:/etc/gitlab        # gitlab.rb state + gitlab-secrets.json (back this up)
       - gitlab-data:/var/opt/gitlab      # repositories, database, uploads, artifacts
       - gitlab-logs:/var/log/gitlab
-    shm_size: 256m                       # recommended by GitLab's Docker docs (Prometheus/Puma use /dev/shm)
+    shm_size: 256m                       # recommended by GitLab's Docker docs (Puma uses /dev/shm)
+    # Hard cap, with no swap beyond it. Tuned GitLab idles at ~2.2 GB and peaked at
+    # ~2.4 GB during a pipeline, but its very first start (database setup) peaks at ~3.2 GB;
+    # under a 3 GB cap that start got processes OOM-killed (docs/memory/). If GitLab ever
+    # reaches the cap, the kernel kills a process inside this container (which GitLab
+    # restarts) rather than one elsewhere on the host.
+    mem_limit: ${GITLAB_MEMORY_LIMIT:-4g}
+    memswap_limit: ${GITLAB_MEMORY_LIMIT:-4g}
     # The image ships a HEALTHCHECK (/opt/gitlab/bin/gitlab-healthcheck); the runner waits for it.
 
   runner:
@@ -34,6 +48,10 @@ services:
     depends_on:
       gitlab:
         condition: service_healthy
+    # The runner process itself idles at ~20 MB. Jobs run in separate containers with their
+    # own limits (JOB_MEMORY_LIMIT), so they don't count against this.
+    mem_limit: 256m
+    memswap_limit: 256m
     volumes:
       - runner-config:/etc/gitlab-runner # config.toml with the runner's auth token
       # The Docker executor starts each job in its own container through the host's Docker.

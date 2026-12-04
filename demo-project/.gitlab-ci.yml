@@ -9,6 +9,8 @@ stages:
 test:
   stage: test
   script:
+    # The Runner's per-job caps, as this container sees them (cgroup v2).
+    - 'echo "memory limit: $(cat /sys/fs/cgroup/memory.max) bytes, cpu quota/period: $(cat /sys/fs/cgroup/cpu.max)"'
     - node --version
     - npm test
 

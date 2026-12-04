@@ -2,7 +2,7 @@
 
 RUNNER_LABEL := com.gitlab.gitlab-runner.managed=true
 
-.PHONY: help up verify verify-restart status logs down destroy purge
+.PHONY: help up verify verify-restart measure status logs down destroy purge
 
 help: ## Show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-15s %s\n", $$1, $$2}'
@@ -15,6 +15,9 @@ verify: ## Check the definition of done and run a fresh pipeline
 
 verify-restart: ## Same as verify, plus a docker compose down/up persistence test
 	@scripts/verify.sh --restart
+
+measure: ## Measure memory (restarts GitLab, takes ~8 min): make measure LABEL=my-change
+	@scripts/measure-memory.sh $(or $(LABEL),$(error set LABEL, e.g. make measure LABEL=my-change))
 
 status: ## Show containers and their health
 	@docker compose ps
