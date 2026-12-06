@@ -34,8 +34,10 @@ fi
 
 # HTTPS certificate from the local CA (see scripts/tls.sh). A renewed certificate is a new
 # file, which the running containers don't see, so they are re-created to pick it up.
+# (Assigned first: a failure inside `[ -n "$(...)" ]` wouldn't stop the script.)
 recreate=()
-if [ -n "$(scripts/tls.sh)" ]; then
+tls_result=$(scripts/tls.sh)
+if [ -n "$tls_result" ]; then
   log "Created a new HTTPS certificate in .secrets/tls/"
   recreate=(--force-recreate)
 fi

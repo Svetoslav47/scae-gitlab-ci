@@ -14,10 +14,19 @@ load_env
 
 tls_dir="$SECRETS_DIR/tls"
 (umask 077; mkdir -p "$tls_dir")
+image="gitlab/gitlab-ce:$GITLAB_VERSION"
+
+# Docker must see this folder: compose.yaml mounts files from it. Docker Desktop and Colima
+# run Docker in a VM that shares only some Mac folders (Colima: just your home folder);
+# elsewhere, Docker silently mounts an empty folder instead.
+docker run --rm --network none -v "$ROOT_DIR:/repo:ro" --entrypoint test "$image" -f /repo/compose.yaml ||
+  die "Docker can't see $ROOT_DIR. Docker runs in a VM that shares only some folders with it
+     (Colima shares only your home folder). Clone this repository under your home folder,
+     or add this folder to Docker's file sharing settings."
 
 docker run --rm -i --network none --user "$(id -u):$(id -g)" \
   -v "$tls_dir:/tls" -e GITLAB_HOST="${GITLAB_HOST:-localhost}" \
-  --entrypoint bash "gitlab/gitlab-ce:$GITLAB_VERSION" -s <<'EOF'
+  --entrypoint bash "$image" -s <<'EOF'
 set -euo pipefail
 umask 077
 openssl=/opt/gitlab/embedded/bin/openssl
@@ -60,3 +69,7 @@ fi
 # user without capabilities, which can't read another user's 0600 file.)
 chmod 644 ca.crt gitlab.crt
 EOF
+
+for f in ca.crt gitlab.crt gitlab.key; do
+  [ -s "$tls_dir/$f" ] || die "the certificate step didn't create .secrets/tls/$f"
+done

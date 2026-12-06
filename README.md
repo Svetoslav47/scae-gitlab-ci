@@ -18,6 +18,7 @@ Versions are pinned in `.env`, never `latest`, so every machine runs the same th
 - About 4 GB of RAM free for Docker. Tuned GitLab runs at about 2.2 GB and is capped at 4 GB; see [Memory](#memory-tuned-for-an-8-gb-host).
 - About 7 GB of disk for images, plus room for data.
 - Ports `8929` (web) and `2424` (Git over SSH) free on `127.0.0.1`.
+- On macOS, the repository somewhere Docker's VM can see. Colima shares only your home folder, and Docker Desktop shares `/Users`, `/Volumes`, `/private` and `/tmp` by default. `make up` checks this first and says so if it can't.
 
 Tested on macOS (Apple Silicon) with Colima. Both images are published for `amd64` and `arm64`.
 
