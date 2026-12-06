@@ -2,6 +2,10 @@
 
 A self-hosted GitLab CE instance and a GitLab Runner, defined with Docker Compose, plus a demo project whose CI pipeline runs on that Runner. One command builds it all from nothing (`make up`); another proves that it works (`make verify`).
 
+![make up, then make verify, on an empty machine](docs/demo.gif)
+
+<sub>Recorded on an empty VM with the images already downloaded. Waiting time is shortened and playback is 1.5× speed; the real run took 3½ minutes. Replay it in a terminal: `asciinema play docs/demo.cast`.</sub>
+
 | Component | Version | Image |
 |---|---|---|
 | GitLab CE | 19.6.2 | `gitlab/gitlab-ce:19.6.2-ce.0` |
@@ -43,7 +47,7 @@ git clone https://github.com/Svetoslav47/scae-gitlab-ci.git && cd scae-gitlab-ci
 make up
 ```
 
-The first run downloads about 6 GB of images, then takes about 2.5 minutes. When it finishes:
+The first run takes about 6 minutes on an empty machine, about half of it downloading 6 GB of images. When it finishes:
 
 - GitLab is at <https://localhost:8929>. Sign in as `root` with the password in `.secrets/root-password`.
 - The Runner is registered and online (**Admin → CI/CD → Runners**).
@@ -407,18 +411,19 @@ Everything this setup creates can be found by label. Compose resources carry the
 
 ## How this was tested
 
-**On an empty machine.** A new Colima VM (8 GB, 4 CPUs, Ubuntu 24.04, no images or volumes) and a fresh `git clone`, following only this README:
+**On an empty machine.** A new Colima VM (8 GB, 4 CPUs, Ubuntu 24.04, no images or volumes) and a fresh `git clone`, following only this README. Last run on the final version:
 
 | Step | Result |
 |---|---|
-| Image download | about 2 minutes |
-| `make up` | 2 min 25 s, first pipeline passed |
-| `make verify-restart` | all checks passed, data survived `down`/`up` |
+| `make up`, including the image download | 6 minutes, first pipeline passed |
+| `make verify-restart` | all checks passed, data survived `down`/`up`, 2 minutes |
 | `make up` again | nothing changed: Runner kept, nothing pushed |
 | OOM kills | 0 |
 | `make purge` | 0 containers, 0 volumes, 0 networks, 0 images left |
 
-That run found one problem, now fixed. With the clone outside the home folder, the run failed late with a confusing error, because Colima's VM couldn't see that folder. `make up` now checks this first and says what to do.
+`make verify-backup` was run separately on the main setup: all data restored, in about 5 minutes.
+
+The first such run found one problem, now fixed. With the clone outside the home folder, the run failed late with a confusing error, because Colima's VM couldn't see that folder. `make up` now checks this first and says what to do.
 
 **Checks that were shown to fail when they should.** A check that can't fail proves nothing, so each was also run against a broken setup:
 
