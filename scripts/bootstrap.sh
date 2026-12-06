@@ -194,9 +194,12 @@ fi
 # up in the process list or get saved in a remote's config.
 auth=$(printf 'oauth2:%s' "$(cat "$TOKEN_FILE")" | base64 | tr -d '\n')
 git_auth() {
-  GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader \
+  # credential.helper is emptied so no helper (e.g. the macOS keychain) is asked for, or
+  # stores, credentials for this GitLab: the header is all git needs.
+  GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=http.extraHeader \
     GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-    GIT_CONFIG_KEY_1=http.sslCAInfo GIT_CONFIG_VALUE_1="$CA_FILE" git -C "$workdir" "$@"
+    GIT_CONFIG_KEY_1=http.sslCAInfo GIT_CONFIG_VALUE_1="$CA_FILE" \
+    GIT_CONFIG_KEY_2=credential.helper GIT_CONFIG_VALUE_2="" git -C "$workdir" "$@"
 }
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT

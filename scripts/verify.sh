@@ -117,7 +117,36 @@ run_probe() {
   api DELETE "/projects/$pid/repository/branches/$branch" >/dev/null 2>&1 || true
 }
 
+# Git over SSH, the way a person would use it: a key added to their account, and GitLab's
+# real host key pinned in known_hosts, so host key checking stays on. Also checks that the
+# SSH server offers only public-key login: with passwords allowed, it would also list
+# "password" in its "Permission denied (...)" reply.
+run_ssh_checks() {
+  local tmp key_id ssh_cmd reply port=${GITLAB_SSH_PORT:-2424} host=${GITLAB_HOST:-localhost}
+  SSH_CLONE_OK=no SSH_PASSWORD_REFUSED=no
+  tmp=$(mktemp -d)
+  ssh-keygen -q -t ed25519 -N '' -C scae-verify -f "$tmp/key" || return 1
+  key_id=$(api POST /user/keys --data title=scae-verify \
+    --data-urlencode "key=$(cat "$tmp/key.pub")" | jq -r '.id // empty') || true
+  if [ -n "$key_id" ]; then
+    printf '[%s]:%s %s\n' "$host" "$port" \
+      "$(docker compose exec -T gitlab cut -d' ' -f1,2 /etc/gitlab/ssh_host_ed25519_key.pub)" > "$tmp/known_hosts"
+    ssh_cmd="ssh -i $tmp/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/known_hosts -o BatchMode=yes"
+    GIT_SSH_COMMAND=$ssh_cmd git clone -q "ssh://git@$host:$port/$DEMO_PROJECT.git" "$tmp/clone" 2>/dev/null &&
+      [ -f "$tmp/clone/.gitlab-ci.yml" ] && SSH_CLONE_OK=yes
+    # ssh always exits 255 here (login refused), so its output is captured, not piped:
+    # with pipefail, a pipe would report ssh's failure instead of grep's match.
+    reply=$($ssh_cmd -p "$port" -o PubkeyAuthentication=no git@"$host" 2>&1 </dev/null || true)
+    grep -q 'Permission denied (publickey)\.' <<<"$reply" && SSH_PASSWORD_REFUSED=yes
+    api DELETE "/user/keys/$key_id" >/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+
 security_checks() {
+  run_ssh_checks || true
+  check "Git over SSH clones with a key, verifying GitLab's host key" test "$SSH_CLONE_OK" = yes
+  check "SSH offers no password login (public keys only)" test "$SSH_PASSWORD_REFUSED" = yes
   check "HTTPS certificate verifies against the local CA" https_trusted
   check "Without the local CA, the certificate is rejected" https_untrusted_rejected
   check "Plain HTTP is refused" plain_http_refused

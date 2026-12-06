@@ -25,7 +25,7 @@ die()  { fail "$*"; exit 1; }
 
 require_tools() {
   local missing=()
-  for t in docker curl git jq openssl; do command -v "$t" >/dev/null || missing+=("$t"); done
+  for t in docker curl git jq openssl ssh ssh-keygen; do command -v "$t" >/dev/null || missing+=("$t"); done
   docker compose version >/dev/null 2>&1 || missing+=("docker-compose-plugin")
   [ ${#missing[@]} -eq 0 ] || die "missing tools: ${missing[*]} (see README, Requirements)"
 }
