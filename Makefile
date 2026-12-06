@@ -40,4 +40,4 @@ destroy: ## Delete containers AND all data (GitLab, Runner registration, CI cach
 purge: destroy ## destroy, then also remove the images this setup pulled (several GB)
 	-docker image rm $$(docker image ls -q --filter reference='gitlab/gitlab-ce' --filter reference='gitlab/gitlab-runner') 2>/dev/null
 	-docker image rm $$(docker image ls -q --filter reference='registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper') 2>/dev/null
-	-docker image rm node:26-alpine 2>/dev/null
+	-docker image rm node:26-alpine alpine:3 2>/dev/null

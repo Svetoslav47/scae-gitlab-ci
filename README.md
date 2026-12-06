@@ -2,7 +2,7 @@
 
 A self-hosted GitLab CE instance and a GitLab Runner, defined with Docker Compose, plus a demo project whose CI pipeline runs on that Runner. One command builds it all from nothing; another checks that it works.
 
-> **Status: phase 4 of the plan.** Setup and checks are fully automated; the stack is tuned and capped for an 8 GB host and hardened, with the hardening checked by `make verify`.
+> **Status: phase 5 of the plan.** Setup and checks are fully automated; the stack is tuned and capped for an 8 GB host and hardened, with the hardening checked by `make verify`. Tested from a fresh clone on an empty machine.
 
 | Component | Version | Image |
 |---|---|---|
@@ -21,6 +21,19 @@ Versions are pinned in `.env`, never `latest`, so every machine runs the same th
 - On macOS, the repository somewhere Docker's VM can see. Colima shares only your home folder, and Docker Desktop shares `/Users`, `/Volumes`, `/private` and `/tmp` by default. `make up` checks this first and says so if it can't.
 
 Tested on macOS (Apple Silicon) with Colima. Both images are published for `amd64` and `arm64`.
+
+**Clean-machine test.** A new, empty Colima VM (8 GB, Ubuntu 24.04, no images or volumes) and a fresh `git clone`, following only this README:
+
+| Step | Result |
+|---|---|
+| Image download (first attempt) | about 2 minutes |
+| `make up` | 2 min 25 s, first pipeline passed |
+| `make verify-restart` | all checks passed, data survived `down`/`up` |
+| `make up` again | nothing changed: runner kept, nothing pushed |
+| OOM kills | 0 |
+| `make purge` | 0 containers, 0 volumes, 0 networks, 0 images left |
+
+It found one problem, now fixed: cloned outside the home folder, the run failed late with a confusing error, because Colima's VM can't see that folder. `make up` now checks this first and says what to do.
 
 ## Quick start
 
@@ -55,7 +68,7 @@ make verify-restart   # the same, around a docker compose down + up
 | `make status` / `make logs` | Container state and health / follow the logs. |
 | `make down` | Stops and removes the containers. **Data is kept.** |
 | `make destroy` | Deletes containers **and all data**. Asks for confirmation. |
-| `make purge` | `destroy`, plus removes the images this setup pulled (about 6 GB). |
+| `make purge` | `destroy`, plus removes the images this setup pulled (about 6 GB): GitLab, the Runner and its helper, and the CI job images `node:26-alpine` and `alpine:3`. |
 
 ## What `make up` does
 
