@@ -1,0 +1,9 @@
+# Used only by `make measure-baseline`, on top of compose.yaml: GitLab with only
+# config/base.rb, so with GitLab's default memory settings, for the "before" numbers.
+# The memory cap is raised so it doesn't cut the defaults short (they peak near 4 GiB).
+services:
+  gitlab:
+    environment:
+      GITLAB_OMNIBUS_CONFIG: from_file('/scae-config/base.rb')
+    mem_limit: 6g
+    memswap_limit: 6g

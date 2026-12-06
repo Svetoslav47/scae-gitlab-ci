@@ -2,10 +2,10 @@
 
 RUNNER_LABEL := com.gitlab.gitlab-runner.managed=true
 
-.PHONY: help up verify verify-restart verify-backup backup restore measure status logs down destroy purge
+.PHONY: help up verify verify-restart verify-backup backup restore measure measure-baseline status logs down destroy purge
 
 help: ## Show this list
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-15s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-17s %s\n", $$1, $$2}'
 
 up: ## Start everything, register the Runner, push the demo project, run its pipeline
 	@scripts/bootstrap.sh
@@ -27,6 +27,9 @@ restore: ## Restore the newest backup, or BACKUP=backups/<timestamp> (asks first
 
 measure: ## Measure memory (restarts GitLab, takes ~8 min): make measure LABEL=my-change
 	@scripts/measure-memory.sh $(or $(LABEL),$(error set LABEL, e.g. make measure LABEL=my-change))
+
+measure-baseline: ## Measure GitLab with its default memory settings, for comparison (~9 min)
+	@scripts/measure-memory.sh --defaults $(or $(LABEL),1-default)
 
 status: ## Show containers and their health
 	@docker compose ps

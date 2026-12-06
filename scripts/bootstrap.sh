@@ -51,13 +51,14 @@ log "Starting containers"
 docker compose up -d ${recreate[@]+"${recreate[@]}"} --wait --wait-timeout 900
 wait_for_gitlab
 
-# GitLab reads config/gitlab.rb only when it starts, and editing the file doesn't restart
-# the container. While applying the file, GitLab records its fingerprint (see
-# GITLAB_OMNIBUS_CONFIG in compose.yaml); if the file has changed since, restart to apply it.
-current=$(docker compose exec -T gitlab sha256sum /scae-config/gitlab.rb | cut -d' ' -f1)
+# GitLab reads config/*.rb only when it starts, and editing them doesn't restart
+# the container. While applying them, GitLab records their fingerprint (see
+# GITLAB_OMNIBUS_CONFIG in compose.yaml); if they have changed since, restart to apply them.
+current=$(docker compose exec -T gitlab /opt/gitlab/embedded/bin/ruby -rdigest -e \
+  'puts Digest::SHA256.hexdigest(Dir["/scae-config/*.rb"].sort.map { |f| File.read(f) }.join)')
 applied=$(docker compose exec -T gitlab cat /etc/gitlab/applied-config.sha256 2>/dev/null || true)
 if [ "$applied" != "$current" ]; then
-  log "config/gitlab.rb changed since GitLab started; restarting GitLab to apply it"
+  log "config/ changed since GitLab started; restarting GitLab to apply it"
   docker compose restart gitlab >/dev/null
   docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
   wait_for_gitlab

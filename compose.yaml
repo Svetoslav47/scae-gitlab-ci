@@ -19,13 +19,14 @@ services:
     hostname: gitlab
     restart: unless-stopped
     environment:
-      # gitlab.rb is kept in git and read on every start, so config changes are reviewable.
-      # Its fingerprint is recorded at the same time, so `make up` can tell whether the
-      # running GitLab has the current file or needs a restart.
+      # config/*.rb is kept in git and read on every start, so config changes are reviewable.
+      # A fingerprint of those files is recorded at the same time, so `make up` can tell
+      # whether the running GitLab has the current files or needs a restart.
       GITLAB_OMNIBUS_CONFIG: >-
         from_file('/scae-config/gitlab.rb');
         require 'digest';
-        File.write('/etc/gitlab/applied-config.sha256', Digest::SHA256.file('/scae-config/gitlab.rb').hexdigest + "\n")
+        File.write('/etc/gitlab/applied-config.sha256',
+          Digest::SHA256.hexdigest(Dir['/scae-config/*.rb'].sort.map { |f| File.read(f) }.join) + "\n")
       GITLAB_EXTERNAL_URL: https://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
       GITLAB_SSH_PORT: ${GITLAB_SSH_PORT:-2424}
       PUMA_WORKER_PROCESSES: ${PUMA_WORKER_PROCESSES:-0}
@@ -36,7 +37,7 @@ services:
       - "${GITLAB_BIND_ADDRESS:-127.0.0.1}:${GITLAB_HTTP_PORT:-8929}:${GITLAB_HTTP_PORT:-8929}"
       - "${GITLAB_BIND_ADDRESS:-127.0.0.1}:${GITLAB_SSH_PORT:-2424}:22"
     secrets:
-      # The root password, used only on the very first start (see config/gitlab.rb). Passed as
+      # The root password, used only on the very first start (see config/base.rb). Passed as
       # a read-only file rather than an environment variable, which anyone who can run
       # `docker inspect` could read for the container's whole life.
       - root_password

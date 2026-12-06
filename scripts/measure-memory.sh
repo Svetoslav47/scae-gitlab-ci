@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Measures memory the same way every time, so before/after numbers are comparable.
-#   measure-memory.sh LABEL
+#   measure-memory.sh LABEL              the setup as configured (config/gitlab.rb, .env)
+#   measure-memory.sh --defaults LABEL   GitLab's default memory settings: config/base.rb
+#                                        only (scripts/defaults.compose.yaml). GitLab is put
+#                                        back to the configured settings afterwards.
 # Restarts GitLab, waits until it has settled, samples idle memory, then runs a pipeline
 # and samples again while it runs. Writes docs/memory/LABEL.md and prints it.
 #
@@ -10,16 +13,33 @@
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
-label=${1:?usage: measure-memory.sh LABEL}
+defaults=false
+[ "${1:-}" = --defaults ] && { defaults=true; shift; }
+label=${1:?usage: measure-memory.sh [--defaults] LABEL}
 settle=${SETTLE_SECONDS:-300}
 out="docs/memory/$label.md"
 
 require_tools
 load_env
 
-log "Restarting GitLab for a clean start"
-docker compose restart gitlab >/dev/null
-docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+if $defaults; then
+  config="GitLab's default memory settings: \`config/base.rb\` only (\`scripts/defaults.compose.yaml\`)"
+  log "Starting GitLab with its default memory settings"
+  # Whatever happens, GitLab goes back to the configured settings at the end.
+  restore_configured() {
+    log "Putting GitLab back to the configured settings"
+    docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+    wait_for_gitlab
+  }
+  trap restore_configured EXIT
+  docker compose -f compose.yaml -f scripts/defaults.compose.yaml \
+    up -d --wait --wait-timeout 900 gitlab >/dev/null 2>&1
+else
+  config="as configured: \`config/gitlab.rb\` and \`.env\`"
+  log "Restarting GitLab for a clean start"
+  docker compose restart gitlab >/dev/null
+  docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+fi
 wait_for_gitlab
 ensure_admin_token
 log "Letting GitLab settle for ${settle}s (background jobs run after a start)"
@@ -49,31 +69,36 @@ summarize() {
 # PSS per GitLab component. Reading another user's smaps needs CAP_SYS_PTRACE, which the
 # GitLab container (rightly) doesn't have. So a throwaway container from the same image
 # joins GitLab's process namespace with that capability, reads /proc and exits.
+# Processes are grouped by program (the first word of the command line). The helper's own
+# processes (its session) are skipped, and runit's supervisors and log writers are a group
+# of their own rather than counted as the service they supervise.
 components() {
   docker run --rm -i --pid "container:$(docker compose ps -q gitlab)" --cap-add SYS_PTRACE \
-    --network none --entrypoint bash "$(pinned_image gitlab-ce)" -s <<'EOF'
+    --network none --entrypoint bash "$(pinned_image gitlab-ce)" -s <<'SCRIPT'
+own_session=$(cut -d' ' -f6 /proc/$$/stat)
 for p in /proc/[0-9]*; do
+  [ "$(cut -d' ' -f6 "$p/stat" 2>/dev/null)" = "$own_session" ] && continue
   pss=$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null) || continue
   [ -n "$pss" ] || continue
-  printf '%s %s\n' "$pss" "$(tr '\0' ' ' < "$p/cmdline" | cut -c1-200)"
-done | awk '
-  { kb = $1; $1 = ""; c = "other"
-    if ($0 ~ /puma/) c = "Puma (web/API)"
-    else if ($0 ~ /sidekiq_exporter/) c = "Monitoring exporters"
-    else if ($0 ~ /sidekiq/) c = "Sidekiq (background jobs)"
-    else if ($0 ~ /gitaly/) c = "Gitaly (Git storage)"
-    else if ($0 ~ /postgres/) c = "PostgreSQL"
-    else if ($0 ~ /redis-server/) c = "Redis"
-    else if ($0 ~ /bin\/prometheus/) c = "Prometheus"
-    else if ($0 ~ /alertmanager/) c = "Prometheus"
-    else if ($0 ~ /exporter/) c = "Monitoring exporters"
-    else if ($0 ~ /workhorse/) c = "Workhorse"
-    else if ($0 ~ /nginx/) c = "nginx"
-    else if ($0 ~ /kas/) c = "KAS (Kubernetes agent)"
-    else if ($0 ~ /gitlab-shell|sshd/) c = "SSH"
+  printf '%s\t%s\n' "$pss" "$(tr '\0' ' ' < "$p/cmdline" | cut -c1-200)"
+done | awk -F'\t' '
+  { kb = $1; cmd = $2; split(cmd, w, " "); prog = w[1]; sub(/.*\//, "", prog); c = "other"
+    if (prog ~ /^(runsv|runsvdir|svlogd)$/)               c = "runit (supervisors, log writers)"
+    else if (cmd ~ /^puma/)                               c = "Puma (web/API)"
+    else if (cmd ~ /^sidekiq|sidekiq-cluster/)            c = "Sidekiq (background jobs)"
+    else if (cmd ~ /omnibus-ctl|gitlab-ctl/)              c = "gitlab-ctl (container console log)"
+    else if (prog ~ /^gitaly/)                            c = "Gitaly (Git storage)"
+    else if (prog == "postgres" || cmd ~ /^postgres:/)    c = "PostgreSQL"
+    else if (prog == "redis-server")                      c = "Redis"
+    else if (prog ~ /^(prometheus|alertmanager)$/)        c = "Prometheus"
+    else if (prog ~ /exporter/)                           c = "Monitoring exporters"
+    else if (prog == "gitlab-workhorse")                  c = "Workhorse"
+    else if (cmd ~ /^nginx/)                              c = "nginx"
+    else if (prog == "gitlab-kas")                        c = "KAS (Kubernetes agent)"
+    else if (cmd ~ /^sshd/ || prog == "sshd")             c = "SSH"
     t[c] += kb; n[c]++ }
   END { for (k in t) printf "%d\t%d\t%s\n", t[k] / 1024, n[k], k }' | sort -rn
-EOF
+SCRIPT
 }
 
 host_memory() { # what the Docker host (the VM) has in total and in use, in MiB
@@ -84,6 +109,9 @@ log "Sampling idle memory (60 s)"
 idle=$(for _ in $(seq 1 12); do sample_once; sleep 5; done | summarize)
 comps=$(components)
 read -r host_total _ _ <<<"$(host_memory)"
+cap=$(( $(docker inspect -f '{{.HostConfig.Memory}}' "$(docker compose ps -q gitlab)") / 1048576 ))
+# Anything else running on the Docker host would distort the "whole host" row; say so.
+others=$(docker ps --format '{{.Names}}' | grep -v '^scae-gitlab-' | paste -sd, - | sed 's/,/, /g' || true)
 
 log "Running a pipeline and sampling while it runs"
 pid=$(project_id)
@@ -110,8 +138,10 @@ mkdir -p docs/memory
   echo "# Memory: $label"
   echo
   echo "- Measured: $(date -u '+%Y-%m-%d %H:%M UTC'), ${settle}s after GitLab became ready"
+  echo "- Configuration: $config"
   echo "- $(pinned_image gitlab-ce), $(pinned_image gitlab-runner)"
-  echo "- Docker host: ${host_total} MiB RAM"
+  echo "- GitLab container memory cap: $cap MiB"
+  echo "- Docker host: ${host_total} MiB RAM; other containers running: ${others:-none}"
   echo "- Pipeline #$pipeline: $status"
   echo
   echo "## Memory use (MiB)"
