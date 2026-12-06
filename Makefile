@@ -32,12 +32,15 @@ destroy: ## Delete containers AND all data (GitLab, Runner registration, CI cach
 	@printf 'This deletes all GitLab data, the Runner registration and CI caches. Type "destroy" to continue: '; \
 	  read answer; [ "$$answer" = destroy ] || { echo "Aborted."; exit 1; }
 	docker compose down -v --remove-orphans
-	-docker container rm -f $$(docker container ls -aq --filter label=$(RUNNER_LABEL)) 2>/dev/null
-	-docker volume rm $$(docker volume ls -q --filter label=$(RUNNER_LABEL)) 2>/dev/null
+	@# Containers and cache volumes created by CI jobs aren't part of the Compose project.
+	@ids=$$(docker container ls -aq --filter label=$(RUNNER_LABEL)); [ -z "$$ids" ] || docker container rm -f $$ids
+	@ids=$$(docker volume ls -q --filter label=$(RUNNER_LABEL)); [ -z "$$ids" ] || docker volume rm $$ids
 	rm -rf .secrets
 	@echo "Done. A new root password is generated on the next make up. .env is kept."
 
-purge: destroy ## destroy, then also remove the images this setup pulled (several GB)
-	-docker image rm $$(docker image ls -q --filter reference='gitlab/gitlab-ce' --filter reference='gitlab/gitlab-runner') 2>/dev/null
-	-docker image rm $$(docker image ls -q --filter reference='registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper') 2>/dev/null
-	-docker image rm node:26-alpine alpine:3 2>/dev/null
+purge: destroy ## destroy, then also remove the images this setup pulled (about 6 GB)
+	@# The images pinned in compose.yaml, the Runner's helper image, and the CI job images.
+	@for image in $$(docker compose config --images) node:26-alpine alpine:3 \
+	    $$(docker image ls --format '{{.Repository}}:{{.Tag}}' registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper); do \
+	  if docker image inspect "$$image" >/dev/null 2>&1; then docker image rm "$$image" >/dev/null && echo "Removed $$image"; fi; \
+	done

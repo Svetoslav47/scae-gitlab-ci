@@ -26,7 +26,9 @@ containers_running() {
 }
 gitlab_reachable() { gcurl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; }
 runner_online()    { [ "$(online_runner_count)" -ge 1 ] && runner_verified; }
-one_runner()       { [ "$(api GET '/runners/all?per_page=100' | jq length)" -eq 1 ]; }
+# This setup's runner is the instance runner named docker-runner; runners added by hand don't count.
+one_runner()       { [ "$(api GET '/runners/all?type=instance_type&per_page=100' |
+                         jq '[.[] | select(.description == "docker-runner")] | length')" -eq 1 ]; }
 has_ci_file()      { api GET "/projects/$pid/repository/files/.gitlab-ci.yml?ref=main" >/dev/null; }
 last_pipeline_ok() { [ "$(api GET "/projects/$pid/pipelines?ref=main&per_page=1" | jq -r '.[0].status')" = success ]; }
 
@@ -67,12 +69,13 @@ no_password_in_env() {
   ! docker inspect "$(docker compose ps -q gitlab)" --format '{{range .Config.Env}}{{println .}}{{end}}' |
     grep -qi password
 }
-ports_on_loopback() { # every published port is bound to 127.0.0.1
+ports_on_bind_address() { # every published port is bound to GITLAB_BIND_ADDRESS only
   local ips
   # shellcheck disable=SC2016 # a Go template, not shell
   ips=$(docker compose ps -q | xargs docker inspect \
     --format '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}} {{end}}{{end}}')
-  [ -n "$(tr -d ' \n' <<<"$ips")" ] && ! tr ' ' '\n' <<<"$ips" | grep -v '^$' | grep -qvx 127.0.0.1
+  [ -n "$(tr -d ' \n' <<<"$ips")" ] &&
+    ! tr ' ' '\n' <<<"$ips" | grep -v '^$' | grep -qvxF "${GITLAB_BIND_ADDRESS:-127.0.0.1}"
 }
 
 # A pipeline on a throwaway branch that checks, from inside real CI jobs, what the Runner
@@ -93,28 +96,36 @@ unlisted-image:
   script:
     - echo "this must never run"'
 
+# Leaves nothing behind: the branch and the probe pipeline (which fails on purpose, because
+# of the refused job) are deleted afterwards, so the project's history stays green.
 run_probe() {
-  local branch=security-probe sha pipeline jobs probe unlisted trace
+  local branch=security-probe sha pipeline="" jobs probe unlisted trace
+  PROBE_OK=no UNLISTED_REFUSED=no
+  # Called as a condition, so `set -e` doesn't apply in here: every step checks for itself.
   api DELETE "/projects/$pid/repository/branches/$branch" >/dev/null 2>&1 || true
   sha=$(jq -n --arg b "$branch" --arg ci "$PROBE_CI" '{
       branch: $b, start_branch: "main", commit_message: "Security probe (make verify)",
       actions: [{action: "update", file_path: ".gitlab-ci.yml", content: $ci}]}' |
-    api POST "/projects/$pid/repository/commits" -H 'Content-Type: application/json' --data @- | jq -r .id)
+    api POST "/projects/$pid/repository/commits" -H 'Content-Type: application/json' --data @- |
+    jq -r '.id // empty') || return 1
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || return 1
   for _ in $(seq 1 24); do
-    pipeline=$(api GET "/projects/$pid/pipelines?sha=$sha" | jq -r '.[0].id // empty')
+    pipeline=$(api GET "/projects/$pid/pipelines?ref=$branch&sha=$sha" | jq -r '.[0].id // empty')
     [ -n "$pipeline" ] && break
     sleep 5
   done
   [ -n "$pipeline" ] || return 1
-  wait_for_pipeline "$pid" "$pipeline" >/dev/null
-  jobs=$(api GET "/projects/$pid/pipelines/$pipeline/jobs")
+  wait_for_pipeline "$pid" "$pipeline" >/dev/null || return 1
+  jobs=$(api GET "/projects/$pid/pipelines/$pipeline/jobs") || return 1
   probe=$(jq -r '.[] | select(.name == "probe") | .status' <<<"$jobs")
   unlisted=$(jq -r '.[] | select(.name == "unlisted-image") | .id' <<<"$jobs")
-  trace=$(api GET "/projects/$pid/jobs/$unlisted/trace")
+  printf '     probe pipeline #%s: probe job %s\n' "$pipeline" "${probe:-missing}"
+  [ "$probe" = success ] && PROBE_OK=yes
+  if [ -n "$unlisted" ] && trace=$(api GET "/projects/$pid/jobs/$unlisted/trace"); then
+    grep -qi 'not present on list of allowed images' <<<"$trace" && UNLISTED_REFUSED=yes
+  fi
+  api DELETE "/projects/$pid/pipelines/$pipeline" >/dev/null || true
   api DELETE "/projects/$pid/repository/branches/$branch" >/dev/null 2>&1 || true
-  printf '     probe pipeline #%s (%s)\n' "$pipeline" "$GITLAB_URL/$DEMO_PROJECT/-/pipelines/$pipeline"
-  PROBE_OK=$([ "$probe" = success ] && echo yes || echo no)
-  UNLISTED_REFUSED=$(grep -qi 'not present on list of allowed images' <<<"$trace" && echo yes || echo no)
 }
 
 security_checks() {
@@ -125,8 +136,10 @@ security_checks() {
   check "Old-style runner registration tokens are off" registration_tokens_off
   check "Git over HTTPS refuses account passwords (tokens only)" git_password_off
   check "Root password is not in the GitLab container's environment" no_password_in_env
-  check "Published ports are bound to 127.0.0.1 only" ports_on_loopback
-  run_probe
+  check "Published ports are bound to ${GITLAB_BIND_ADDRESS:-127.0.0.1} only" ports_on_bind_address
+  # Run as a condition, so a failing API call inside marks the checks below as failed
+  # instead of stopping the script (set -e) before the summary.
+  run_probe || log "the probe pipeline didn't complete; see the checks below"
   check "CI job: unprivileged, no NET_RAW, no-new-privileges, no Docker socket, memory capped" \
     test "${PROBE_OK:-no}" = yes
   check "CI job with an image outside the allowed list is refused" test "${UNLISTED_REFUSED:-no}" = yes

@@ -1,35 +1,36 @@
 #!/usr/bin/env bash
 # Brings the whole setup up from nothing, or repairs it: safe to run any number of times.
-#   1. creates .env with a random root password if it doesn't exist
-#   2. starts GitLab and the Runner, and waits for GitLab
-#   3. registers the Runner, unless a valid registration already exists
-#   4. creates the demo project if needed, and pushes demo-project/ when it has changed
-#   5. waits for the demo pipeline and reports the result
+# Each step is described in the README, "What `make up` does".
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
 require_tools
 
+# .env holds per-machine settings. A setting added to .env.example later (after a git pull)
+# is added to an existing .env with its default; settings no longer used are pointed out.
 if [ ! -f .env ]; then
   log "Creating .env from .env.example"
   cp .env.example .env
 fi
+env_keys() { sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$1"; }
+while read -r key; do
+  if ! grep -q "^$key=" .env; then
+    log "Adding the new setting $key to .env with its default"
+    [ -z "$(tail -c 1 .env)" ] || echo >> .env   # .env may not end with a newline
+    grep "^$key=" .env.example >> .env
+  fi
+done < <(env_keys .env.example)
+while read -r key; do
+  grep -q "^$key=" .env.example || log "Note: $key in .env is no longer used; you can remove it"
+done < <(env_keys .env)
 load_env
 
 # The root password lives in .secrets/root-password (mode 600, git-ignored) and reaches
-# GitLab as a Compose secret. Setups from before this change kept it in .env; move it over.
+# GitLab as a Compose secret. It's used only when GitLab creates its database.
 (umask 077; mkdir -p "$SECRETS_DIR")
 if [ ! -s "$SECRETS_DIR/root-password" ]; then
-  if [ -n "${GITLAB_ROOT_PASSWORD:-}" ]; then
-    log "Moving the root password from .env to .secrets/root-password"
-    (umask 077; printf '%s\n' "$GITLAB_ROOT_PASSWORD" > "$SECRETS_DIR/root-password")
-  else
-    log "Generating a root password in .secrets/root-password"
-    (umask 077; openssl rand -base64 24 | tr -d '/+=' > "$SECRETS_DIR/root-password")
-  fi
-fi
-if grep -q '^GITLAB_ROOT_PASSWORD=' .env; then
-  sed -i.bak '/^GITLAB_ROOT_PASSWORD=/d' .env && rm -f .env.bak
+  log "Generating a root password in .secrets/root-password"
+  (umask 077; openssl rand -base64 24 | tr -d '/+=' > "$SECRETS_DIR/root-password")
 fi
 
 # HTTPS certificate from the local CA (see scripts/tls.sh). A renewed certificate is a new
@@ -41,6 +42,10 @@ if [ -n "$tls_result" ]; then
   log "Created a new HTTPS certificate in .secrets/tls/"
   recreate=(--force-recreate)
 fi
+if grep -q new-ca <<<"$tls_result"; then
+  log "GITLAB_HOST changed, so the local CA was replaced. If you trusted the old one in a"
+  log "browser, remove it and trust .secrets/tls/ca.crt instead (README, HTTPS in the browser)."
+fi
 
 log "Starting containers"
 docker compose up -d ${recreate[@]+"${recreate[@]}"} --wait --wait-timeout 900
@@ -49,7 +54,7 @@ wait_for_gitlab
 # GitLab reads config/gitlab.rb only when it starts, and editing the file doesn't restart
 # the container. While applying the file, GitLab records its fingerprint (see
 # GITLAB_OMNIBUS_CONFIG in compose.yaml); if the file has changed since, restart to apply it.
-current=$(docker compose exec -T gitlab sha256sum /omnibus_config.rb | cut -d' ' -f1)
+current=$(docker compose exec -T gitlab sha256sum /scae-config/gitlab.rb | cut -d' ' -f1)
 applied=$(docker compose exec -T gitlab cat /etc/gitlab/applied-config.sha256 2>/dev/null || true)
 if [ "$applied" != "$current" ]; then
   log "config/gitlab.rb changed since GitLab started; restarting GitLab to apply it"
@@ -96,9 +101,12 @@ runner_settings=(
   --docker-privileged=false
   --docker-security-opt no-new-privileges:true
   --docker-cap-drop NET_RAW
-  # Jobs can't ask for "always pull" tricks or pull policies beyond this one.
-  --docker-pull-policy if-not-present
-  --docker-allowed-pull-policies if-not-present
+  # Every job checks the registry for the current image, and a job can't choose otherwise.
+  # With if-not-present, a job could run a private image another job had pulled, without
+  # credentials, and tags like node:26-alpine would never get updates. The cost is one
+  # registry request per job (see README for a pull-through cache in production).
+  --docker-pull-policy always
+  --docker-allowed-pull-policies always
 )
 # Only images (and service images) from this list may run. A job asking for anything else
 # fails before it starts.
@@ -144,8 +152,9 @@ else
     --data description=docker-runner \
     --data run_untagged=true \
     --data maximum_timeout="$runner_max_timeout" | jq -r .token)
-  if ! out=$(docker compose exec -T runner gitlab-runner register --non-interactive \
-      --token "$runner_token" "${runner_settings[@]}" 2>&1); then
+  # The token reaches `register` through the environment (CI_SERVER_TOKEN), not arguments.
+  if ! out=$(CI_SERVER_TOKEN=$runner_token docker compose exec -T -e CI_SERVER_TOKEN runner \
+      gitlab-runner register --non-interactive "${runner_settings[@]}" 2>&1); then
     printf '%s\n' "$out" >&2
     die "Runner registration failed"
   fi

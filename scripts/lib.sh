@@ -43,6 +43,13 @@ load_env() {
 # curl against GitLab, trusting only the local CA (never --insecure).
 gcurl() { curl --cacert "$CA_FILE" "$@"; }
 
+# The admin token as a header, for `curl -H @<(token_header)`. curl reads it from a pipe, so
+# the token never appears in curl's arguments, which any local user can see with `ps`.
+token_header() { printf 'PRIVATE-TOKEN: %s\n' "$(<"$TOKEN_FILE")"; }
+
+# An image pinned in compose.yaml, e.g. `pinned_image gitlab-ce`.
+pinned_image() { docker compose config --images 2>/dev/null | grep -m1 "/$1:"; }
+
 # Waits until GitLab serves its sign-in page from the host. The container's own health
 # check turns green a little before the web app answers, so this is the real readiness signal.
 wait_for_gitlab() {
@@ -61,7 +68,7 @@ api() {
   local method=$1 path=$2; shift 2
   local out code
   for _ in 1 2 3 4 5 6; do
-    out=$(gcurl -sS -X "$method" -H "PRIVATE-TOKEN: $(cat "$TOKEN_FILE")" \
+    out=$(gcurl -sS -X "$method" -H @<(token_header) \
       -w $'\n%{http_code}' "$API$path" "$@") || true
     code=${out##*$'\n'}
     case $code in
@@ -74,11 +81,11 @@ api() {
 }
 
 # Makes sure .secrets/admin-token holds a working admin API token. Reuses the stored one
-# while it is valid; otherwise mints a new 7-day token through the Rails console
+# while it is valid; otherwise mints a new 7-day token with `gitlab-rails runner`
 # (needs no password or UI) and revokes the previous ones with the same name.
 ensure_admin_token() {
   if [ -s "$TOKEN_FILE" ] &&
-     gcurl -sf -o /dev/null -H "PRIVATE-TOKEN: $(cat "$TOKEN_FILE")" "$API/user"; then
+     gcurl -sf -o /dev/null -H @<(token_header) "$API/user"; then
     return 0
   fi
   log "Creating an admin API token (stored in .secrets/admin-token, valid 7 days)"

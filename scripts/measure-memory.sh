@@ -51,7 +51,7 @@ summarize() {
 # joins GitLab's process namespace with that capability, reads /proc and exits.
 components() {
   docker run --rm -i --pid "container:$(docker compose ps -q gitlab)" --cap-add SYS_PTRACE \
-    --network none --entrypoint bash "gitlab/gitlab-ce:$GITLAB_VERSION" -s <<'EOF'
+    --network none --entrypoint bash "$(pinned_image gitlab-ce)" -s <<'EOF'
 for p in /proc/[0-9]*; do
   pss=$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null) || continue
   [ -n "$pss" ] || continue
@@ -110,7 +110,7 @@ mkdir -p docs/memory
   echo "# Memory: $label"
   echo
   echo "- Measured: $(date -u '+%Y-%m-%d %H:%M UTC'), ${settle}s after GitLab became ready"
-  echo "- GitLab $GITLAB_VERSION, Runner $RUNNER_VERSION"
+  echo "- $(pinned_image gitlab-ce), $(pinned_image gitlab-runner)"
   echo "- Docker host: ${host_total} MiB RAM"
   echo "- Pipeline #$pipeline: $status"
   echo

@@ -1,11 +1,21 @@
 # Self-hosted GitLab CE + GitLab Runner.
 # Per-machine values live in .env (copy .env.example). Nothing here needs editing to move hosts.
+# Image versions are pinned here, not in .env, so a `git pull` brings version bumps with it.
+# Renovate proposes them as pull requests (renovate.json); upgrade steps are in the README.
 
 name: scae-gitlab
 
+# Docker's default json-file logs grow without limit. GitLab writes its own logs to the
+# gitlab-logs volume and rotates them; this caps what Docker keeps of the console output.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   gitlab:
-    image: gitlab/gitlab-ce:${GITLAB_VERSION:?set GITLAB_VERSION in .env}
+    image: gitlab/gitlab-ce:19.6.2-ce.0
     hostname: gitlab
     restart: unless-stopped
     environment:
@@ -13,18 +23,18 @@ services:
       # Its fingerprint is recorded at the same time, so `make up` can tell whether the
       # running GitLab has the current file or needs a restart.
       GITLAB_OMNIBUS_CONFIG: >-
-        from_file('/omnibus_config.rb');
+        from_file('/scae-config/gitlab.rb');
         require 'digest';
-        File.write('/etc/gitlab/applied-config.sha256', Digest::SHA256.file('/omnibus_config.rb').hexdigest + "\n")
+        File.write('/etc/gitlab/applied-config.sha256', Digest::SHA256.file('/scae-config/gitlab.rb').hexdigest + "\n")
       GITLAB_EXTERNAL_URL: https://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
       GITLAB_SSH_PORT: ${GITLAB_SSH_PORT:-2424}
       PUMA_WORKER_PROCESSES: ${PUMA_WORKER_PROCESSES:-0}
       SIDEKIQ_CONCURRENCY: ${SIDEKIQ_CONCURRENCY:-10}
     ports:
-      # Bound to loopback: reachable from this machine only.
+      # Loopback by default: reachable from this machine only (GITLAB_BIND_ADDRESS in .env).
       # GitLab listens on the same port it advertises in external_url, so both sides match.
-      - "127.0.0.1:${GITLAB_HTTP_PORT:-8929}:${GITLAB_HTTP_PORT:-8929}"
-      - "127.0.0.1:${GITLAB_SSH_PORT:-2424}:22"
+      - "${GITLAB_BIND_ADDRESS:-127.0.0.1}:${GITLAB_HTTP_PORT:-8929}:${GITLAB_HTTP_PORT:-8929}"
+      - "${GITLAB_BIND_ADDRESS:-127.0.0.1}:${GITLAB_SSH_PORT:-2424}:22"
     secrets:
       # The root password, used only on the very first start (see config/gitlab.rb). Passed as
       # a read-only file rather than an environment variable, which anyone who can run
@@ -34,7 +44,9 @@ services:
       - tls_cert
       - tls_key
     volumes:
-      - ./config/gitlab.rb:/omnibus_config.rb:ro
+      # The folder, not the single file: a file mount keeps pointing at the old file when an
+      # editor saves by replacing it (vim, sed -i), and GitLab would never see the edit.
+      - ./config:/scae-config:ro
       - gitlab-config:/etc/gitlab        # gitlab.rb state + gitlab-secrets.json (back this up)
       - gitlab-data:/var/opt/gitlab      # repositories, database, uploads, artifacts
       - gitlab-logs:/var/log/gitlab
@@ -51,9 +63,10 @@ services:
       # No process can gain privileges through setuid binaries. GitLab's own services switch
       # users with runit's chpst, which doesn't rely on setuid, so nothing needs it.
       - no-new-privileges:true
+    logging: *logging
 
   runner:
-    image: gitlab/gitlab-runner:alpine-${RUNNER_VERSION:?set RUNNER_VERSION in .env}
+    image: gitlab/gitlab-runner:alpine-v19.6.2   # same major.minor as GitLab
     restart: unless-stopped
     depends_on:
       gitlab:
@@ -82,6 +95,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *logging
 
 secrets:
   # All created by `make up` and git-ignored.

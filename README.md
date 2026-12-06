@@ -9,7 +9,7 @@ A self-hosted GitLab CE instance and a GitLab Runner, defined with Docker Compos
 | GitLab CE | 19.6.2 | `gitlab/gitlab-ce:19.6.2-ce.0` |
 | GitLab Runner | 19.6.2 | `gitlab/gitlab-runner:alpine-v19.6.2` |
 
-Versions are pinned in `.env`, never `latest`, so every machine runs the same thing and upgrades are deliberate.
+Versions are pinned in `compose.yaml`, never `latest`, so every machine runs the same thing, upgrades are deliberate, and a `git pull` brings them along.
 
 ## Requirements
 
@@ -17,7 +17,7 @@ Versions are pinned in `.env`, never `latest`, so every machine runs the same th
 - `make`, `curl`, `git`, `jq`, `openssl`. On Ubuntu: `sudo apt install make curl git jq openssl`. macOS ships all of them.
 - About 4 GB of RAM free for Docker. Tuned GitLab runs at about 2.2 GB and is capped at 4 GB; see [Memory](#memory-tuned-for-an-8-gb-host).
 - About 7 GB of disk for images, plus room for data.
-- Ports `8929` (web) and `2424` (Git over SSH) free on `127.0.0.1`.
+- Ports `8929` (web) and `2424` (Git over SSH) free on `127.0.0.1` (or the address set as `GITLAB_BIND_ADDRESS`).
 - On macOS, the repository somewhere Docker's VM can see. Colima shares only your home folder, and Docker Desktop shares `/Users`, `/Volumes`, `/private` and `/tmp` by default. `make up` checks this first and says so if it can't.
 
 Tested on macOS (Apple Silicon) with Colima. Both images are published for `amd64` and `arm64`.
@@ -77,7 +77,7 @@ make verify-restart   # the same, around a docker compose down + up
 1. **Secrets and config:** copies `.env.example` to `.env` if it's missing, and generates a random root password in `.secrets/root-password` (mode 600, git-ignored). It's the only secret a person needs, and it never leaves this machine.
 2. **HTTPS:** creates a local certificate authority and GitLab's certificate in `.secrets/tls/` ([`scripts/tls.sh`](scripts/tls.sh)), and renews the certificate 30 days before it expires.
 3. **Start:** `docker compose up -d --wait`, then waits until GitLab's sign-in page loads. If `config/gitlab.rb` has changed since GitLab started, restarts GitLab to apply it. GitLab records a fingerprint of the file each time it applies it, so `make up` can tell.
-4. **Admin API token:** creates one through the Rails console inside the container, so no password or clicking is involved. It's stored in `.secrets/admin-token` (git-ignored, mode 600), expires after 7 days, and is replaced automatically when it stops working.
+4. **Admin API token:** creates one with `gitlab-rails runner` inside the container, so no password or clicking is involved. It's stored in `.secrets/admin-token` (git-ignored, mode 600), expires after 7 days, and is replaced automatically when it stops working.
 5. **Instance settings:** turns off public sign-up, the old runner registration tokens and passwords for Git over HTTPS, and keeps projects private by default. These live in GitLab's database, so they're enforced through the API on every run.
 6. **Runner:** if the Runner already has a registration that GitLab still accepts, and it was made with the current settings (job limits and sandbox settings from `.env`), it's kept. Otherwise, a new instance runner is created through the API (`POST /user/runners`) and registered with its `glrt-` authentication token. That's the current registration flow. The old shared registration tokens are deprecated, though a self-hosted instance accepts them by default until step 5 turns them off. Then it checks that the Runner can reach GitLab right now (`gitlab-runner verify`), and removes any leftover runner from earlier registrations.
 7. **Demo project:** creates `root/scae-demo` if needed. If the files in `demo-project/` differ from `main` in GitLab, it pushes them as a new commit, which starts a pipeline. The token goes to `git` through environment variables, not the URL, so it never appears in the process list or a saved remote.
@@ -159,12 +159,12 @@ The setup is meant to run on a server, so it's hardened as one would be, even th
 
 | Risk | What could happen | What this setup does |
 |---|---|---|
-| **GitLab exposed to the network** | Password guessing, exploits against an unpatched instance | Ports bound to `127.0.0.1` ✓. Public sign-up off ✓. New projects private, public visibility restricted to admins. |
+| **GitLab exposed to the network** | Password guessing, exploits against an unpatched instance | Ports bound to `127.0.0.1` by default (`GITLAB_BIND_ADDRESS`) ✓. Public sign-up off ✓. New projects private, public visibility restricted to admins. |
 | **Credentials readable in transit** | Passwords and tokens sniffed on the wire | HTTPS only; plain HTTP is refused ✓. The Runner, CI jobs and scripts verify the certificate against the local CA and never skip verification ✓. |
-| **Secrets leaking from the setup** | Root password or tokens ending up in git, `docker inspect`, logs or the process list | Everything secret is in `.secrets/` (git-ignored, mode 600). The root password reaches GitLab as a Compose secret file, not an environment variable ✓. Tokens go to `git` through the environment, not the URL or arguments. The automation's admin token expires after 7 days. |
+| **Secrets leaking from the setup** | Root password or tokens ending up in git, `docker inspect`, logs or the process list | Everything secret is in `.secrets/` (git-ignored, mode 600). The root password reaches GitLab as a Compose secret file, not an environment variable ✓. Tokens never appear in command-line arguments, which any local user can read with `ps`: `git` gets them through the environment, `curl` reads them from a pipe, and `gitlab-runner register` gets its token through the environment. The automation's admin token expires after 7 days. |
 | **Weak ways in** | A leaked account password used for `git clone`; a leaked shared registration token used to register a rogue runner, which then receives other projects' jobs and their CI variables | Git over HTTPS accepts tokens only, not account passwords ✓. Shared registration tokens are off ✓; runners are created one by one through the API. |
 | **A malicious or compromised CI job** | Anyone who can push can run code on the Runner. A job escaping its container would own the host | Jobs run in containers that are **unprivileged, have no Docker socket, can't gain privileges (`no-new-privileges`) and can't send raw packets (`NET_RAW` dropped)** ✓, tested from inside a real job by the probe pipeline. |
-| **Untrusted images** | A job pulls a typosquatted or backdoored image | Only images matching `JOB_ALLOWED_IMAGES` may run ✓; others fail before starting. Pull policy is fixed to `if-not-present`. |
+| **Untrusted images** | A job pulls a typosquatted or backdoored image | Only images matching `JOB_ALLOWED_IMAGES` may run ✓; others fail before starting. Pull policy is fixed to `always`, so a job can't run a private image another job pulled, and tags get their updates. |
 | **A job exhausting the host** | Memory, CPU or time eaten by one runaway job, starving GitLab and other services | Memory cap without swap ✓, CPU cap, at most `RUNNER_CONCURRENT` jobs, `RUNNER_MAX_TIMEOUT` per job. |
 | **The Runner's Docker socket** | The Runner starts job containers through the host's Docker socket. Whoever controls the Runner process controls Docker, which means root on the host. | Jobs never get the socket (above). The Runner container itself has a read-only filesystem, no Linux capabilities and `no-new-privileges`, and runs the official, pinned image. **The remaining risk is accepted here; see below.** Mounting the socket `:ro` wouldn't help: that only makes the socket file read-only, while the API behind it still accepts every command. |
 | **Privilege escalation inside GitLab** | A compromised GitLab process gaining root through a setuid binary | `no-new-privileges` on the GitLab container. (Omnibus GitLab itself needs to start as root to run its services.) |
@@ -231,7 +231,7 @@ Everything this setup creates can be found by label. Compose resources carry the
 - **The Runner and CI jobs reach GitLab as `https://gitlab:8929`; your browser uses `https://localhost:8929`.** The certificate covers both names. Inside a container, `localhost` is the container itself. The Runner's `url` and `clone_url` therefore use the Compose service name, and jobs join the fixed `scae-gitlab` network (`network_mode`) so that name resolves for them too.
 - **GitLab listens inside the container on the same port it advertises (`8929`).** GitLab derives its listening port from `external_url`. Publishing `8929:80` would leave the advertised and real ports out of step, which breaks clone URLs and redirects.
 - **GitLab settings live in `config/gitlab.rb` in git**, loaded through `GITLAB_OMNIBUS_CONFIG` on every start, rather than in a long environment string or by editing files inside the volume.
-- **Ports are bound to `127.0.0.1`**, so the instance isn't reachable from the network.
+- **Ports are bound to `127.0.0.1`** by default, so the instance isn't reachable from the network until `GITLAB_BIND_ADDRESS` says so.
 - **Readiness means the sign-in page loads, not that the container is "healthy".** GitLab's built-in health check turns green slightly before the web app answers, so the scripts wait for the page itself.
 - **`verify` runs a new pipeline instead of trusting the "online" badge.** GitLab marks a runner online if it checked in recently, so a runner stopped a minute ago still shows as online. A pipeline that actually passes is the only proof the Runner works now.
 - **Bash, `curl` and `jq`, wrapped in `make`.** For one host, this is enough and easy to read. Ansible or Terraform would add tooling for a newcomer without adding anything here.
