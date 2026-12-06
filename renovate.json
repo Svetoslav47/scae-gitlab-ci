@@ -1,0 +1,38 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Proposes version updates as pull requests; nothing is merged automatically. See README, Upgrades.",
+  "extends": ["config:recommended"],
+  "schedule": ["before 6am on monday"],
+  "timezone": "Europe/Sofia",
+  "packageRules": [
+    {
+      "description": "GitLab CE tags look like 19.6.2-ce.0.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["gitlab/gitlab-ce"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-ce\\.(?<build>\\d+)$"
+    },
+    {
+      "description": "Runner tags look like alpine-v19.6.2; only the Alpine variant is considered.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["gitlab/gitlab-runner"],
+      "versioning": "regex:^alpine-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "GitLab and the Runner move together, so the Runner stays on GitLab's major.minor.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["gitlab/gitlab-ce", "gitlab/gitlab-runner"],
+      "groupName": "GitLab and GitLab Runner",
+      "labels": ["gitlab-upgrade"],
+      "prBodyNotes": [
+        "**Before merging:** follow README, Upgrades: `make backup`, check the [upgrade path](https://gitlab-com.gitlab.io/support/toolbox/upgrade-path/) for required stops, then `make up` and `make verify`. Minor and major versions may have to be taken one stop at a time."
+      ]
+    },
+    {
+      "description": "A major GitLab version gets its own pull request and needs a human to read the release notes.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["gitlab/gitlab-ce", "gitlab/gitlab-runner"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

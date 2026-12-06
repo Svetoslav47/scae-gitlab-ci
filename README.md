@@ -64,6 +64,8 @@ make verify-restart   # the same, around a docker compose down + up
 | `make up` | Starts everything, registers the Runner, creates and pushes the demo project, waits for its pipeline. Safe to run again: it skips what already exists and repairs what is broken. |
 | `make verify` | Checks every definition-of-done item and the security settings (including a probe pipeline that tests the CI job sandbox from inside a job), then runs a new pipeline and waits for it to pass. Exits non-zero on any failure. |
 | `make verify-restart` | Like `verify`, but also runs `docker compose down` and `up` in between. Checks that users, the repository, pipeline history and the Runner are unchanged. |
+| `make backup` / `make restore` | Back up GitLab's data, secrets and the Runner registration to `backups/`; restore the newest backup (asks first). See [Backup and restore](#backup-and-restore). |
+| `make verify-backup` | Backs up, **deletes all data**, restores, and checks that nothing was lost (asks first). About 5 minutes. |
 | `make measure LABEL=…` | Measures memory the same way every time and writes `docs/memory/LABEL.md`. Restarts GitLab; takes about 8 minutes. |
 | `make status` / `make logs` | Container state and health / follow the logs. |
 | `make down` | Stops and removes the containers. **Data is kept.** |
@@ -176,6 +178,8 @@ The setup is meant to run on a server, so it's hardened as one would be, even th
 - **A real certificate** from Let's Encrypt (built into GitLab) or a reverse proxy, with HSTS turned back on.
 - **Two-factor authentication** required for admins, and SSO for everyone (planned as an optional extra).
 - **Images pinned by digest** as well as by tag, so a re-pushed tag can't change what runs.
+- **Scheduled, encrypted, off-site backups**, and a restore test on a spare machine (see [Backup and restore](#backup-and-restore)).
+- **A pull-through registry cache** for CI images. With the `always` pull policy, every job asks Docker Hub for the current image, and Docker Hub rate-limits anonymous requests.
 - **Network egress rules** for CI jobs. They can currently reach the internet, which most builds need (package downloads).
 
 ### HTTPS in the browser
@@ -206,13 +210,62 @@ Secrets live on the host, in `.secrets/` (git-ignored, mode 600): the root passw
 
 Plain `docker compose down` keeps these volumes. Only `down -v`, which `make destroy` runs, deletes them.
 
+## Backup and restore
+
+```sh
+make backup                                  # while GitLab runs
+make restore                                 # the newest backup (asks first)
+make restore BACKUP=backups/20261206-185049  # a specific one
+make verify-backup                           # proves it: backup, delete everything, restore, compare
+```
+
+Measured here: a backup takes about 15 s, and `make verify-backup` about 5 minutes. With the secrets left out of a restore on purpose, the check fails and names what can't be decrypted (users, instance settings, CI variables, runners).
+
+A backup is a folder in `backups/` (git-ignored, mode 700) with:
+
+| File | Holds |
+|---|---|
+| `gitlab_backup.tar` | Database, repositories, uploads, CI artifacts and job logs, from `gitlab-backup create` |
+| `gitlab_config.tar` | `gitlab-secrets.json` and the SSH host keys from `/etc/gitlab`. `gitlab-backup` leaves these out on purpose. Without the secrets, a restored GitLab can't decrypt CI variables, runner tokens or 2FA secrets. Without the host keys, every Git client warns that the server's key changed. |
+| `runner_config.tar` | The Runner's `config.toml`, so the restored Runner is the same registered runner |
+| `VERSION` | The GitLab version. A backup restores only into the same version. |
+
+`make restore` follows GitLab's restore steps for Docker: it restores the secrets first, stops Puma and Sidekiq, runs `gitlab-backup restore`, and restarts. Then it runs `gitlab-rake gitlab:doctor:secrets` to check that every encrypted value in the database decrypts, and finishes with `make up`. To move to a new machine: clone the repository, `make up`, copy the backup folder over, `make restore`. Afterwards root's password is the one from the backed-up instance, not the one in `.secrets/root-password`.
+
+`make verify-backup` deletes all data on purpose (`docker compose down -v`), so it asks first. Before backing up, it stores a CI/CD variable with a random value. After the restore it reads it back, along with everything the restart test compares, plus the latest build artifact and the SSH host key. CI variables are encrypted with `gitlab-secrets.json`, so this catches the most common way GitLab restores go wrong.
+
+A backup contains secrets. Here it stays on the same machine as the data, which doesn't protect against losing that machine. In production: a scheduled `make backup`, encrypted, copied off the host, with old backups pruned, and `make verify-backup` run regularly on a spare machine.
+
+## Upgrades
+
+Versions are pinned in `compose.yaml`. [Renovate](renovate.json) checks Docker Hub every Monday and opens one pull request that bumps GitLab and the Runner together, so the Runner stays on GitLab's major.minor. Major versions wait for approval on Renovate's dashboard. Nothing is merged automatically: a GitLab upgrade runs database migrations and can't be undone by changing the tag back. Renovate runs once the [Renovate GitHub App](https://github.com/apps/renovate) is installed on the repository. On a self-hosted GitLab it would run as a scheduled pipeline instead.
+
+To upgrade:
+
+1. `make backup`. A backup is the only way back: migrations can't be reversed.
+2. Check the [upgrade path](https://gitlab-com.gitlab.io/support/toolbox/upgrade-path/). GitLab has required upgrade stops, and skipping one can break the database. Patch releases within a minor version are always safe to take directly.
+3. Merge the Renovate pull request, or change both `image:` tags in `compose.yaml` yourself.
+4. `make up`. It pulls the new images, re-creates the containers, and waits until GitLab has finished its migrations and answers.
+5. Before the next stop on the upgrade path, wait until background migrations have finished:
+   ```sh
+   docker compose exec gitlab gitlab-rails runner -e production \
+     'puts Gitlab::Database::BackgroundMigration::BatchedMigration.queued.count'
+   ```
+   The last line must be `0`; deprecation warnings before it are normal.
+6. `make verify`.
+
+If it goes wrong: put the old tags back in `compose.yaml`, run `make destroy` and `make up`, then `make restore` the backup from step 1.
+
+The CI job images (`node:26-alpine` in the demo) are tracked by Renovate too, and the `always` pull policy means each job gets the newest build of its tag.
+
 ## Teardown
 
 ```sh
 make down      # stop; all data kept
-make destroy   # delete all data (asks first); .env is kept
+make destroy   # delete all data (asks first); .env and backups/ are kept
 make purge     # destroy + remove the images
 rm .env        # also forget your settings
+rm -r backups  # also delete the backups
 ```
 
 `make destroy` also deletes `.secrets/`, including the local CA. If you trusted the CA in the browser, remove it too:

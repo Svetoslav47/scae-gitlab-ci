@@ -40,17 +40,6 @@ new_pipeline_ok() {
   [ "$status" = success ]
 }
 
-# What has to survive a down/up: users, the repository, pipeline history, the runner.
-snapshot() {
-  jq -n \
-    --argjson users     "$(api GET '/users?per_page=100' | jq '[.[].username] | sort')" \
-    --argjson project   "$(api GET "/projects/$pid" | jq '{id, path_with_namespace}')" \
-    --argjson commit    "$(api GET "/projects/$pid/repository/commits/main" | jq .id)" \
-    --argjson pipelines "$(api GET "/projects/$pid/pipelines?per_page=100" | jq '[.[] | {id, status}]')" \
-    --argjson runners   "$(api GET '/runners/all' | jq '[.[].id] | sort')" \
-    '{users: $users, project: $project, commit: $commit, pipelines: $pipelines, runners: $runners}'
-}
-
 # --- Security ------------------------------------------------------------------------------
 setting() { api GET /application/settings | jq -r ".$1"; }
 signup_off()           { [ "$(setting signup_enabled)" = false ]; }
@@ -162,7 +151,7 @@ echo "Definition of done"
 core_checks
 
 if $restart; then
-  before=$(snapshot)
+  before=$(snapshot "$pid")
   echo
   echo "Persistence: docker compose down, then up"
   docker compose down >/dev/null 2>&1
@@ -171,9 +160,9 @@ if $restart; then
   docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
   wait_for_gitlab
   sleep 10 # give the Runner a moment to check in again
-  after=$(snapshot)
+  after=$(snapshot "$pid")
 
-  for key in users project commit pipelines runners; do
+  for key in $SNAPSHOT_KEYS; do
     b=$(jq -c ".$key" <<<"$before") a=$(jq -c ".$key" <<<"$after")
     if [ "$a" = "$b" ]; then ok "Survived restart: $key"
     else fail "Changed after restart: $key (before $b, after $a)"; failures=$((failures + 1)); fi

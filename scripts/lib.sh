@@ -122,6 +122,24 @@ runner_verified() {
   docker compose exec -T runner gitlab-runner verify 2>&1 | grep -q 'is valid'
 }
 
+# What has to survive a restart, or a backup and restore. Prints one JSON object.
+#   snapshot PROJECT_ID
+# shellcheck disable=SC2034 # used by the scripts that source this file
+SNAPSHOT_KEYS="users project commit pipelines runners artifact ssh_host_key"
+snapshot() {
+  local pid=$1
+  jq -n \
+    --argjson users     "$(api GET '/users?per_page=100' | jq '[.[].username] | sort')" \
+    --argjson project   "$(api GET "/projects/$pid" | jq '{id, path_with_namespace}')" \
+    --argjson commit    "$(api GET "/projects/$pid/repository/commits/main" | jq .id)" \
+    --argjson pipelines "$(api GET "/projects/$pid/pipelines?per_page=100" | jq '[.[] | {id, status}]')" \
+    --argjson runners   "$(api GET '/runners/all' | jq '[.[].id] | sort')" \
+    --arg artifact      "$(api GET "/projects/$pid/jobs/artifacts/main/raw/dist/report.txt?job=build" | openssl dgst -sha256 | awk '{print substr($NF, 1, 16)}')" \
+    --arg ssh_host_key  "$(docker compose exec -T gitlab cat /etc/gitlab/ssh_host_ed25519_key.pub | cut -d' ' -f2 | cut -c1-24)" \
+    '{users: $users, project: $project, commit: $commit, pipelines: $pipelines, runners: $runners,
+      artifact: $artifact, ssh_host_key: $ssh_host_key}'
+}
+
 online_runner_count() {
   api GET "/runners/all?status=online" | jq length
 }
