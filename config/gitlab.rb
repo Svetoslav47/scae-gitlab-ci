@@ -7,8 +7,9 @@ from_file '/scae-config/base.rb'
 # Measurements before and after: docs/memory/. Raise the first two on a bigger host.
 # ---------------------------------------------------------------------------------------
 
-# Puma serves the web UI and API. By default it runs a master plus one worker process per
-# CPU, each a full copy of the Rails app (~0.6-1 GB). 0 = "single mode": one process
+# Puma serves the web UI and API. By default it runs a master plus several worker
+# processes (GitLab picks the number from the CPUs and memory: 2 on the 4-CPU, 8 GB test VM),
+# each a full copy of the Rails app (~0.5-1 GB). 0 = "single mode": one process
 # serving requests on threads. Costs: no parallelism across CPUs for Ruby code, and no
 # zero-downtime restarts. Fine for a handful of users.
 puma['worker_processes'] = ENV.fetch('PUMA_WORKER_PROCESSES', '0').to_i

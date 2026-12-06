@@ -48,7 +48,7 @@ else
 fi
 
 log "Starting an empty GitLab (first start takes a few minutes)"
-docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+quiet docker compose up -d --wait --wait-timeout 900
 wait_for_gitlab 900
 # The admin token belongs to the old database, so it doesn't work on the empty instance.
 # That proves the wipe really happened; the restore brings the token back.

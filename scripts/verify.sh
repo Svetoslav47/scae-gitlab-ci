@@ -2,7 +2,8 @@
 # Checks the task's definition of done and prints PASS/FAIL for each item.
 #   verify.sh            checks the running setup and runs a fresh pipeline
 #   verify.sh --restart  also runs `docker compose down` + `up`, then checks that users,
-#                        the repository, pipeline history and the Runner all survived
+#                        the repository, pipeline history, the Runner, the latest build
+#                        artifact and the SSH host key all survived
 # Exits non-zero if any check fails.
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -48,8 +49,17 @@ git_password_off()     { [ "$(setting password_authentication_enabled_for_git)" 
 https_trusted()  { gcurl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; }
 # Without the local CA the certificate must be rejected (curl exit 60), proving it's real TLS
 # checked against that CA, not something any client would accept.
+# The client trusts only an unrelated, freshly made CA (and no system CAs), so this holds even
+# on a machine where the local CA was added to the system trust store.
 https_untrusted_rejected() {
-  local rc=0; curl -s -o /dev/null "$GITLAB_URL/users/sign_in" || rc=$?; [ "$rc" -eq 60 ]
+  local tmp rc=0
+  tmp=$(mktemp -d); mkdir "$tmp/no-system-cas"
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key" -out "$tmp/other-ca.crt" \
+    -days 1 -subj "/CN=unrelated CA" >/dev/null 2>&1
+  curl -s -o /dev/null --cacert "$tmp/other-ca.crt" --capath "$tmp/no-system-cas" \
+    "$GITLAB_URL/users/sign_in" || rc=$?
+  rm -r "$tmp"
+  [ "$rc" -eq 60 ]
 }
 plain_http_refused() {
   [ "$(curl -s -o /dev/null -w '%{http_code}' "http://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}/")" = 400 ]
@@ -79,7 +89,9 @@ PROBE_CI='probe:
     - test $(( 0x$capeff & (1 << 13) )) -eq 0     # no CAP_NET_RAW
     - grep -Eq "^NoNewPrivs:[[:space:]]+1" /proc/self/status
     - test ! -e /var/run/docker.sock              # no access to the host Docker
+    - test -f /sys/fs/cgroup/memory.max                # cgroup v2 (the checks below need it)
     - test "$(cat /sys/fs/cgroup/memory.max)" != max   # memory is capped
+    - test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0 # and no swap beyond the cap
 unlisted-image:
   image: ubuntu:24.04
   script:
@@ -158,7 +170,7 @@ security_checks() {
   # Run as a condition, so a failing API call inside marks the checks below as failed
   # instead of stopping the script (set -e) before the summary.
   run_probe || log "the probe pipeline didn't complete; see the checks below"
-  check "CI job: unprivileged, no NET_RAW, no-new-privileges, no Docker socket, memory capped" \
+  check "CI job: unprivileged, no NET_RAW, no-new-privileges, no Docker socket, memory capped, no swap" \
     test "${PROBE_OK:-no}" = yes
   check "CI job with an image outside the allowed list is refused" test "${UNLISTED_REFUSED:-no}" = yes
 }
@@ -186,7 +198,7 @@ if $restart; then
   docker compose down >/dev/null 2>&1
   if [ -z "$(docker compose ps -aq)" ]; then ok "All containers removed"
   else fail "Containers still present after down"; failures=$((failures + 1)); fi
-  docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+  quiet docker compose up -d --wait --wait-timeout 900
   wait_for_gitlab
   sleep 10 # give the Runner a moment to check in again
   after=$(snapshot "$pid")

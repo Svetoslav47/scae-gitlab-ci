@@ -52,7 +52,7 @@ docker compose exec -T runner tar -C /etc/gitlab-runner -xf - < "$dir/runner_con
 
 log "Restarting GitLab and the Runner"
 docker compose restart gitlab runner >/dev/null
-docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+quiet docker compose up -d --wait --wait-timeout 900
 wait_for_gitlab
 
 # Every encrypted value in the database must decrypt with the restored secrets (CI

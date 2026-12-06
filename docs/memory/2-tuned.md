@@ -1,7 +1,7 @@
 # Memory: 2-tuned
 
 - Measured: 2026-12-06 17:58 UTC, 300s after GitLab became ready
-- Configuration: as configured: `config/gitlab.rb` and `.env`
+- Configuration: as configured (`config/gitlab.rb` and `.env`)
 - gitlab/gitlab-ce:19.6.2-ce.0, gitlab/gitlab-runner:alpine-v19.6.2
 - GitLab container memory cap: 4096 MiB
 - Docker host: 7923 MiB RAM; other containers running: none

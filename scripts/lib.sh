@@ -1,4 +1,4 @@
-# Shared helpers for bootstrap.sh and verify.sh. Source it; don't run it.
+# Shared helpers for the scripts in this folder. Source it; don't run it.
 # shellcheck shell=bash
 
 set -euo pipefail
@@ -22,6 +22,15 @@ log()  { printf '%s==>%s %s\n' "$C_DIM" "$C_OFF" "$*"; }
 ok()   { printf '%sPASS%s %s\n' "$C_OK" "$C_OFF" "$*"; }
 fail() { printf '%sFAIL%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; }
 die()  { fail "$*"; exit 1; }
+
+# Runs a command without its output, unless it fails: then shows the end of it and stops.
+quiet() {
+  local out
+  if ! out=$("$@" 2>&1); then
+    printf '%s\n' "$out" | tail -n 20 >&2
+    die "failed: $*"
+  fi
+}
 
 require_tools() {
   local missing=()
@@ -117,7 +126,7 @@ wait_for_pipeline() {
 }
 
 # Live check: the Runner contacts GitLab right now, with its current URL, CA and token.
-# (GitLab's "online" badge only says the runner checked in within the last hour or so.)
+# (GitLab's "online" badge only says the runner checked in within the last two hours.)
 runner_verified() {
   docker compose exec -T runner gitlab-runner verify 2>&1 | grep -q 'is valid'
 }

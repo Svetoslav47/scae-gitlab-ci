@@ -1,7 +1,5 @@
 # Entry points. Each target is a thin wrapper; the real work is in scripts/ and compose.yaml.
 
-RUNNER_LABEL := com.gitlab.gitlab-runner.managed=true
-
 .PHONY: help up verify verify-restart verify-backup backup restore measure measure-baseline status logs down destroy purge
 
 help: ## Show this list
@@ -40,19 +38,14 @@ logs: ## Follow logs of all services
 down: ## Stop and remove containers; all data is kept
 	@docker compose down
 
-destroy: ## Delete containers AND all data (GitLab, Runner registration, CI caches)
-	@printf 'This deletes all GitLab data, the Runner registration and CI caches. Type "destroy" to continue: '; \
-	  read answer; [ "$$answer" = destroy ] || { echo "Aborted."; exit 1; }
-	docker compose down -v --remove-orphans
-	@# Containers and cache volumes created by CI jobs aren't part of the Compose project.
-	@ids=$$(docker container ls -aq --filter label=$(RUNNER_LABEL)); [ -z "$$ids" ] || docker container rm -f $$ids
-	@ids=$$(docker volume ls -q --filter label=$(RUNNER_LABEL)); [ -z "$$ids" ] || docker volume rm $$ids
-	rm -rf .secrets
-	@echo "Done. A new root password is generated on the next make up. .env is kept."
+destroy: ## Delete containers AND all data (GitLab, Runner registration, CI caches; asks first)
+	@scripts/destroy.sh
 
 purge: destroy ## destroy, then also remove the images this setup pulled (about 6 GB)
-	@# The images pinned in compose.yaml, the Runner's helper image, and the CI job images.
-	@for image in $$(docker compose config --images) node:26-alpine alpine:3 \
+	@# The images pinned in compose.yaml, the Runner's helper image, and the CI job images:
+	@# the demo pipeline's (read from its .gitlab-ci.yml) and alpine:3 (make verify's probe).
+	@for image in $$(docker compose config --images) alpine:3 \
+	    $$(sed -n 's/^ *image: *//p' demo-project/.gitlab-ci.yml) \
 	    $$(docker image ls --format '{{.Repository}}:{{.Tag}}' registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper); do \
 	  if docker image inspect "$$image" >/dev/null 2>&1; then docker image rm "$$image" >/dev/null && echo "Removed $$image"; fi; \
 	done

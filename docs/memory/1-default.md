@@ -1,7 +1,7 @@
 # Memory: 1-default
 
 - Measured: 2026-12-06 17:49 UTC, 300s after GitLab became ready
-- Configuration: GitLab's default memory settings: `config/base.rb` only (`scripts/defaults.compose.yaml`)
+- Configuration: GitLab's default memory settings (`config/base.rb` only, via `scripts/defaults.compose.yaml`)
 - gitlab/gitlab-ce:19.6.2-ce.0, gitlab/gitlab-runner:alpine-v19.6.2
 - GitLab container memory cap: 6144 MiB
 - Docker host: 7923 MiB RAM; other containers running: none

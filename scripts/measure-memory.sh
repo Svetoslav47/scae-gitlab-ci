@@ -23,22 +23,22 @@ require_tools
 load_env
 
 if $defaults; then
-  config="GitLab's default memory settings: \`config/base.rb\` only (\`scripts/defaults.compose.yaml\`)"
+  config="GitLab's default memory settings (\`config/base.rb\` only, via \`scripts/defaults.compose.yaml\`)"
   log "Starting GitLab with its default memory settings"
   # Whatever happens, GitLab goes back to the configured settings at the end.
   restore_configured() {
     log "Putting GitLab back to the configured settings"
-    docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+    quiet docker compose up -d --wait --wait-timeout 900
     wait_for_gitlab
   }
   trap restore_configured EXIT
-  docker compose -f compose.yaml -f scripts/defaults.compose.yaml \
-    up -d --wait --wait-timeout 900 gitlab >/dev/null 2>&1
+  quiet docker compose -f compose.yaml -f scripts/defaults.compose.yaml \
+    up -d --wait --wait-timeout 900 gitlab
 else
-  config="as configured: \`config/gitlab.rb\` and \`.env\`"
+  config="as configured (\`config/gitlab.rb\` and \`.env\`)"
   log "Restarting GitLab for a clean start"
   docker compose restart gitlab >/dev/null
-  docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+  quiet docker compose up -d --wait --wait-timeout 900
 fi
 wait_for_gitlab
 ensure_admin_token

@@ -43,8 +43,8 @@ if [ -n "$tls_result" ]; then
   recreate=(--force-recreate)
 fi
 if grep -q new-ca <<<"$tls_result"; then
-  log "GITLAB_HOST changed, so the local CA was replaced. If you trusted the old one in a"
-  log "browser, remove it and trust .secrets/tls/ca.crt instead (README, HTTPS in the browser)."
+  log "The local CA was replaced (GITLAB_HOST changed, or the CA was about to expire). If you"
+  log "trusted the old one, remove it and trust .secrets/tls/ca.crt (README, HTTPS in the browser)."
 fi
 
 log "Starting containers"
@@ -60,7 +60,7 @@ applied=$(docker compose exec -T gitlab cat /etc/gitlab/applied-config.sha256 2>
 if [ "$applied" != "$current" ]; then
   log "config/ changed since GitLab started; restarting GitLab to apply it"
   docker compose restart gitlab >/dev/null
-  docker compose up -d --wait --wait-timeout 900 >/dev/null 2>&1
+  quiet docker compose up -d --wait --wait-timeout 900
   wait_for_gitlab
 fi
 

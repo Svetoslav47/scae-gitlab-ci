@@ -52,9 +52,9 @@ services:
       - gitlab-data:/var/opt/gitlab      # repositories, database, uploads, artifacts
       - gitlab-logs:/var/log/gitlab
     shm_size: 256m                       # recommended by GitLab's Docker docs (Puma uses /dev/shm)
-    # Hard cap, with no swap beyond it. Tuned GitLab idles at ~2.2 GB and peaked at
-    # ~2.4 GB during a pipeline, but its very first start (database setup) peaks at ~3.2 GB;
-    # under a 3 GB cap that start got processes OOM-killed (docs/memory/). If GitLab ever
+    # Hard cap, with no swap beyond it. Tuned GitLab idles at ~2.2 GiB and peaks at ~2.3 GiB
+    # during a pipeline, but its very first start (database setup) peaks at ~3.2 GiB; under a
+    # 3 GiB cap that start got a process OOM-killed (docs/memory/first-start.md). If GitLab ever
     # reaches the cap, the kernel kills a process inside this container (which GitLab
     # restarts) rather than one elsewhere on the host.
     mem_limit: ${GITLAB_MEMORY_LIMIT:-4g}
