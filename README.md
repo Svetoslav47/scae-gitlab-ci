@@ -24,6 +24,7 @@ Both were the latest releases when this was written. Versions are pinned in `com
 | CI pipelines | Demo project with a two-stage pipeline, run on the Runner | `make verify` runs a fresh pipeline |
 | Reproducible | `git clone` + `make up`, no manual steps | Done on an empty machine; see [How this was tested](#how-this-was-tested) |
 | Persistent | Named volumes | `make verify-restart` (down/up) and `make verify-backup` (delete everything, restore) |
+| SSO (optional extra) | Keycloak and "Sign in with Keycloak" over OpenID Connect, off by default | `make verify-sso`: a real sign-in, and a disabled user locked out; see [SSO example](#sso-example-keycloak) |
 
 ## Requirements
 
@@ -98,7 +99,7 @@ The SSH server accepts public keys only.
 
 ### Add users
 
-Public sign-up is off, so an admin creates accounts: **Admin → Users → New user**. No mail server is set up, so GitLab can't send the "set your password" email. Instead, after creating the user, open **Edit**, set a temporary password and give it to them. GitLab makes them choose a new one when they first sign in. In production, configure SMTP, or sign-in through an identity provider.
+Public sign-up is off, so an admin creates accounts: **Admin → Users → New user**. No mail server is set up, so GitLab can't send the "set your password" email. Instead, after creating the user, open **Edit**, set a temporary password and give it to them. GitLab makes them choose a new one when they first sign in. In production, configure SMTP, or sign-in through an identity provider: the optional [SSO example](#sso-example-keycloak) shows that with Keycloak.
 
 ### Your own projects and pipelines
 
@@ -127,6 +128,8 @@ Everything that can differ between machines is in `.env`, created from [`.env.ex
 | `make verify-backup` | Backs up, **deletes all data**, restores, and checks that nothing was lost (asks first). About 5 minutes. |
 | `make measure LABEL=…` | Measures memory the same way every time and writes `docs/memory/LABEL.md`. Restarts GitLab; takes about 8 minutes. |
 | `make measure-baseline` | The same measurement with GitLab's default memory settings, for comparison. Writes `docs/memory/1-default.md`. |
+| `make sso` / `make sso-off` | Turn the optional [SSO example](#sso-example-keycloak) (Keycloak) on or off. |
+| `make verify-sso` | Checks the SSO example: Keycloak over HTTPS, a real sign-in through it, and a disabled user locked out. |
 | `make status` / `make logs` | Container state and health / follow the logs. |
 | `make help` | Lists all commands. |
 | `make down` | Stops and removes the containers. **Data is kept.** |
@@ -243,7 +246,7 @@ The setup is meant to run on a server, so it's hardened as one would be, even th
 - **Runner on its own machine.** The Docker socket risk is acceptable when the people who can push code are trusted. A production Runner belongs on a separate VM, or on autoscaled throwaway VMs (GitLab's docker-autoscaler), so a job escape can't reach GitLab or its data.
 - **Process limits for jobs.** The Runner's Docker executor has no setting for the number of processes, so a fork bomb in a job is only limited by its CPU and memory caps. On a dedicated runner host, set `default-ulimits` (`nproc`) in Docker's daemon config.
 - **A real certificate** from Let's Encrypt (built into GitLab) or a reverse proxy, with HSTS turned back on.
-- **Sign-in:** two-factor authentication required for admins, and SSO through the organisation's identity provider (OIDC or SAML) for everyone. Also SMTP, so GitLab can send email.
+- **Sign-in:** two-factor authentication required for admins, and SSO through the organisation's identity provider (OIDC or SAML) for everyone; the [SSO example](#sso-example-keycloak) shows the GitLab side working. Also SMTP, so GitLab can send email.
 - **Images pinned by digest** as well as by tag, so a re-pushed tag can't change what runs. Renovate can maintain the digests.
 - **Scheduled, encrypted, off-site backups**, and a restore test on a spare machine (see [Backup and restore](#backup-and-restore)).
 - **A pull-through registry cache** for CI images. With the `always` pull policy, every job asks Docker Hub for the current image, and Docker Hub rate-limits anonymous requests.
@@ -263,6 +266,44 @@ sudo cp .secrets/tls/ca.crt /usr/local/share/ca-certificates/scae-gitlab-ca.crt 
 
 Trusting it is low-risk: the CA is **name-constrained** to `localhost`, `gitlab`, `127.0.0.0/8` and `GITLAB_HOST`. Even if its key leaked, it couldn't be used to impersonate any real website; a browser rejects a certificate for any other name signed by it. HSTS is turned off on purpose: it would make the browser insist on HTTPS for every site on `localhost`, whatever the port, breaking other local development servers.
 
+## SSO example (Keycloak)
+
+An optional extra, off by default: signing in to GitLab through an identity provider, with [Keycloak](https://www.keycloak.org/) 26.8.2 standing in for the organisation's. It shows the GitLab side of SSO working end to end. It isn't a production identity system; the limits are at the end of this section.
+
+```sh
+make sso         # adds Keycloak, and a "Keycloak" button on GitLab's sign-in page (~3 min)
+make verify-sso  # 10 checks, including a real sign-in and a disabled user locked out
+make sso-off     # removes both again; Keycloak's users are kept for the next `make sso`
+```
+
+**Try it.** Open https://localhost:8929, choose **Keycloak** and sign in as `alice`, with the password in `.secrets/sso/demo-password`. GitLab creates her account on the first sign-in. Then open Keycloak's admin console at https://keycloak.localhost:8443/admin (user `admin`, password in `.secrets/sso/keycloak-admin-password`), switch to the **scae** realm and turn alice off under **Users**. She can't sign in to GitLab any more. That's what SSO is for when someone leaves: one switch, in one place.
+
+**How it works**
+
+- **Off means off.** `make sso` adds [`compose.sso.yaml`](compose.sso.yaml) to `COMPOSE_FILE` in `.env`, so every `docker compose` command and `make` target includes it. `compose.yaml` itself is unchanged, and with SSO off none of it runs: no container, no sign-in button, and the local CA is removed from GitLab's trust store.
+- **No clicks in Keycloak.** The realm, with the GitLab client and the user alice, is defined in [`sso/realm-scae.json`](sso/realm-scae.json) and imported on Keycloak's first start. The client secret and the passwords are generated into `.secrets/sso/` and filled in at import, so none of them is in git.
+- **The OpenID Connect settings** are in [`config/sso.rb`](config/sso.rb):
+  - The authorization code flow, with a client secret and PKCE, so a stolen code can't be redeemed elsewhere.
+  - GitLab accounts are keyed by Keycloak's user ID (`sub`), not the username, so renaming someone in Keycloak doesn't give them a second account.
+  - The GitLab client can't trade a password for tokens (direct access grants are off), so passwords are typed into Keycloak and nowhere else.
+- **One address for the browser and GitLab:** https://keycloak.localhost:8443. Every token Keycloak signs names that address, so both sides must use the same one. Browsers and macOS resolve `*.localhost` to this machine. Inside the Compose network, the same name is an alias of the Keycloak container.
+- **HTTPS from the same local CA.** `keycloak.localhost` falls under the CA's `localhost` name constraint, so the CA didn't change and nothing needs trusting again. GitLab trusts the CA through `/etc/gitlab/trusted-certs`, and only while SSO is on.
+- **Locked down like the other containers.** Only the HTTPS port is published, on 127.0.0.1. Plain HTTP is off, and the health and metrics port isn't published. No Linux capabilities, `no-new-privileges`, and a memory cap without swap.
+
+**Memory, measured here.** Keycloak idles at about 410 MiB and was at about 500 MiB after nine sign-ins. Its peak was 667 MiB, at start, when Keycloak rebuilds itself. The cap is 768 MiB, with Java's heap limited to half of it; there were 0 OOM kills. With tuned GitLab (2.2–2.4 GiB), everything together is about 3 GiB, which still leaves room for two 1 GiB CI jobs on an 8 GB host.
+
+**Limits, and what production would change**
+
+- **This machine only.** `keycloak.localhost` can't be reached from other machines, so `make sso` requires `GITLAB_HOST=localhost` and `GITLAB_BIND_ADDRESS=127.0.0.1`.
+- **Keycloak itself is set up for a demo:**
+  - It uses its built-in file database, where production would use PostgreSQL.
+  - It rebuilds itself on every start, where production would run a pre-built image (`kc.sh build`, then `--optimized`) on a read-only filesystem.
+  - Its admin is the temporary bootstrap admin, where production would have personal admin accounts with two-factor authentication.
+- **Groups don't carry over in GitLab CE.** Making Keycloak groups GitLab admins, or requiring a group to sign in at all (`admin_groups`, `required_groups`), needs GitLab Premium. In CE, people get their roles in GitLab's groups and projects.
+- **Disabling a user stops the next sign-in, not an open session.** A GitLab session already open stays open until it expires. For an immediate lockout, also block the user in GitLab; SCIM, a Premium feature, does that automatically.
+- **Not in backups.** `make backup` covers GitLab and the Runner, not Keycloak. A Keycloak started from scratch imports alice again, with a new user ID. Her existing GitLab account is linked to the old ID, so she can't sign in until an admin puts the new ID into it (**Admin → Users → alice → Identities**). Back up Keycloak's own database in production.
+- **Git still needs a token or an SSH key.** Git over HTTPS refuses passwords (see [Security](#security)), and SSO users have no GitLab password anyway, so they use personal access tokens or SSH keys.
+
 ## Where the data lives
 
 Everything that has to survive lives in named Docker volumes, so `make down` followed by `make up` keeps all of it:
@@ -273,9 +314,10 @@ Everything that has to survive lives in named Docker volumes, so `make down` fol
 | `scae-gitlab_gitlab-data` | Repositories, the PostgreSQL database (users, pipeline history), uploads, artifacts |
 | `scae-gitlab_gitlab-logs` | GitLab's logs, rotated by GitLab |
 | `scae-gitlab_runner-config` | The Runner's `config.toml` and its authentication token |
+| `scae-gitlab_keycloak-data` | Only with the [SSO example](#sso-example-keycloak): Keycloak's realm and users |
 
 On the host:
-- `.secrets/` (git-ignored, mode 600): the root password, the local CA and GitLab's certificate, and the automation's admin token.
+- `.secrets/` (git-ignored, mode 600): the root password, the local CA and GitLab's certificate, and the automation's admin token. With the SSO example, also `.secrets/sso/` (Keycloak's passwords and the client secret) and Keycloak's certificate.
 - `backups/` (git-ignored, mode 700): backups.
 
 Plain `docker compose down` keeps the volumes. Only `down -v`, which `make destroy` runs, deletes them. Docker keeps at most 30 MB of each container's console output (`logging` in `compose.yaml`).
@@ -332,7 +374,7 @@ To upgrade:
 
 If it goes wrong: put the old tags back in `compose.yaml`, run `make destroy` and `make up`, then `make restore` the backup from step 1.
 
-The CI job images (`node:26-alpine` in the demo) are tracked by Renovate too, and the `always` pull policy means each job gets the newest build of its tag.
+Keycloak, in `compose.sso.yaml`, gets its own Renovate pull requests. The CI job images (`node:26-alpine` in the demo) are tracked by Renovate too, and the `always` pull policy means each job gets the newest build of its tag.
 
 ## Running it elsewhere
 
@@ -434,6 +476,8 @@ Everything this setup creates can be found by label. Compose resources carry the
 `make verify-backup` was run separately on the main setup: all data restored, in about 5 minutes.
 
 The first such run found one problem, now fixed. With the clone outside the home folder, the run failed late with a confusing error, because Colima's VM couldn't see that folder. `make up` now checks this first and says what to do.
+
+**The SSO example.** On the main setup: `make sso`, then `make verify-sso` (10 of 10 passed), the full `make verify` with SSO on, `make sso-off` and `make sso` again (alice kept her single account), and `make verify-restart` with SSO on.
 
 **Checks that were shown to fail when they should.** A check that can't fail proves nothing, so each was also run against a broken setup:
 

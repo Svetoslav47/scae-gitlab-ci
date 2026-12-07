@@ -49,6 +49,14 @@ load_env() {
   API="$GITLAB_URL/api/v4"
 }
 
+# The optional SSO example (Keycloak) is on when .env adds compose.sso.yaml to COMPOSE_FILE,
+# which `make sso` does. Every `docker compose` command then includes it.
+sso_enabled() { [[ ":${COMPOSE_FILE:-}:" == *:compose.sso.yaml:* ]]; }
+# shellcheck disable=SC2034 # used by the scripts that source this file
+KEYCLOAK_URL="https://keycloak.localhost:8443"
+# shellcheck disable=SC2034
+KEYCLOAK_REALM="scae"
+
 # curl against GitLab, trusting only the local CA (never --insecure).
 gcurl() { curl --cacert "$CA_FILE" "$@"; }
 

@@ -1,6 +1,6 @@
 # Entry points. Each target is a thin wrapper; the real work is in scripts/ and compose.yaml.
 
-.PHONY: help up verify verify-restart verify-backup backup restore measure measure-baseline status logs down destroy purge
+.PHONY: help up verify verify-restart verify-backup backup restore measure measure-baseline sso sso-off verify-sso status logs down destroy purge
 
 help: ## Show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-17s %s\n", $$1, $$2}'
@@ -29,6 +29,15 @@ measure: ## Measure memory (restarts GitLab, takes ~8 min): make measure LABEL=m
 measure-baseline: ## Measure GitLab with its default memory settings, for comparison (~9 min)
 	@scripts/measure-memory.sh --defaults $(or $(LABEL),1-default)
 
+sso: ## Optional: add Keycloak and "Sign in with Keycloak" to GitLab (SSO example)
+	@scripts/sso.sh on
+
+sso-off: ## Remove the SSO example again (Keycloak's users are kept)
+	@scripts/sso.sh off
+
+verify-sso: ## Check the SSO example: sign-in through Keycloak, and a disabled user locked out
+	@scripts/verify-sso.sh
+
 status: ## Show containers and their health
 	@docker compose ps
 
@@ -42,9 +51,10 @@ destroy: ## Delete containers AND all data (GitLab, Runner registration, CI cach
 	@scripts/destroy.sh
 
 purge: destroy ## destroy, then also remove the images this setup pulled (about 6 GB)
-	@# The images pinned in compose.yaml, the Runner's helper image, and the CI job images:
-	@# the demo pipeline's (read from its .gitlab-ci.yml) and alpine:3 (make verify's probe).
-	@for image in $$(docker compose config --images) alpine:3 \
+	@# The images pinned in compose.yaml and compose.sso.yaml, the Runner's helper image, and
+	@# the CI job images: the demo pipeline's (read from its .gitlab-ci.yml) and alpine:3
+	@# (make verify's probe).
+	@for image in $$(docker compose -f compose.yaml -f compose.sso.yaml config --images) alpine:3 \
 	    $$(sed -n 's/^ *image: *//p' demo-project/.gitlab-ci.yml) \
 	    $$(docker image ls --format '{{.Repository}}:{{.Tag}}' registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper); do \
 	  if docker image inspect "$$image" >/dev/null 2>&1; then docker image rm "$$image" >/dev/null && echo "Removed $$image"; fi; \

@@ -33,6 +33,20 @@ if [ ! -s "$SECRETS_DIR/root-password" ]; then
   (umask 077; openssl rand -base64 24 | tr -d '/+=' > "$SECRETS_DIR/root-password")
 fi
 
+# With the SSO example on (make sso): Keycloak's admin password, the demo user's password and
+# the client secret GitLab and Keycloak share. Keycloak runs as its own user (1000), which
+# can't read files that only you can read, so these are readable by all; .secrets/ itself is
+# readable only by you, so on this machine they stay private all the same.
+if sso_enabled; then
+  (umask 077; mkdir -p "$SECRETS_DIR/sso")
+  for f in oidc-client-secret keycloak-admin-password demo-password; do
+    if [ ! -s "$SECRETS_DIR/sso/$f" ]; then
+      log "Generating .secrets/sso/$f"
+      (umask 022; openssl rand -base64 24 | tr -d '/+=' > "$SECRETS_DIR/sso/$f")
+    fi
+  done
+fi
+
 # HTTPS certificate from the local CA (see scripts/tls.sh). A renewed certificate is a new
 # file, which the running containers don't see, so they are re-created to pick it up.
 # (Assigned first: a failure inside `[ -n "$(...)" ]` wouldn't stop the script.)

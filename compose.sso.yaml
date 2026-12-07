@@ -1,0 +1,114 @@
+# Optional SSO example: Keycloak as the identity provider, GitLab signing in through it with
+# OpenID Connect. Off by default. `make sso` turns it on by adding this file to COMPOSE_FILE
+# in .env, so every `docker compose` command includes it; `make sso-off` turns it off.
+# See README, "SSO example (Keycloak)".
+#
+# Keycloak lives at https://keycloak.localhost:8443. The browser and GitLab must use the same
+# address, because it is part of every token Keycloak signs. *.localhost resolves to this
+# machine in browsers and on macOS, and inside the Compose network the same name is an alias
+# of the Keycloak container, so one address works for both.
+
+services:
+  gitlab:
+    environment:
+      SCAE_SSO_ISSUER: https://keycloak.localhost:8443/realms/scae
+    secrets:
+      - oidc_client_secret
+      # The local CA, so GitLab can reach Keycloak over HTTPS. config/sso.rb adds it to the
+      # certificates GitLab trusts. Its name constraints limit it to localhost names
+      # (scripts/tls.sh), so trusting it can't affect any other site.
+      - gitlab_ca
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    # Secrets arrive as files; Keycloak reads these values from environment variables. They
+    # are exported inside the container only, so `docker inspect` doesn't show them.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        export KC_BOOTSTRAP_ADMIN_PASSWORD="$$(< /run/secrets/keycloak_admin_password)"
+        export SCAE_OIDC_CLIENT_SECRET="$$(< /run/secrets/oidc_client_secret)"
+        export SCAE_DEMO_PASSWORD="$$(< /run/secrets/keycloak_demo_password)"
+        exec /opt/keycloak/bin/kc.sh "$$@"
+      - kc.sh
+    # --import-realm creates the "scae" realm from sso/realm-scae.json on the first start and
+    # leaves it alone afterwards, so changes made in Keycloak persist.
+    command: [start, --import-realm]
+    environment:
+      KC_HOSTNAME: https://keycloak.localhost:8443
+      KC_HTTPS_CERTIFICATE_FILE: /run/secrets/keycloak_tls_cert
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /run/secrets/keycloak_tls_key
+      # Plain HTTP stays off (the default in production mode). Health checks are served on
+      # the management port, 9000, which isn't published.
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_MANAGEMENT_SCHEME: http
+      # Keycloak's built-in file database: enough for an example. In production, PostgreSQL.
+      KC_DB: dev-file
+      # The temporary admin of Keycloak's own "master" realm (console: /admin).
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      JAVA_OPTS_KC_HEAP: -XX:MaxRAMPercentage=50 -XX:MaxHeapFreeRatio=40
+      # Used in sso/realm-scae.json for GitLab's redirect address.
+      GITLAB_URL: https://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
+    ports:
+      # This machine only, whatever GITLAB_BIND_ADDRESS says: keycloak.localhost can't be
+      # reached from other machines anyway.
+      - "127.0.0.1:8443:8443"
+    networks:
+      default:
+        aliases:
+          - keycloak.localhost
+    secrets:
+      - keycloak_admin_password
+      - keycloak_demo_password
+      - oidc_client_secret
+      - keycloak_tls_cert
+      - keycloak_tls_key
+    volumes:
+      - ./sso/realm-scae.json:/opt/keycloak/data/import/realm-scae.json:ro
+      - keycloak-data:/opt/keycloak/data   # the realm, users and sessions
+    healthcheck:
+      # The image has no curl; bash's /dev/tcp asks the management port directly.
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && grep -q '"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    # Java sizes its heap from the container's memory cap. Keycloak's default, 70%, leaves too
+    # little room under this cap for Java's own memory outside the heap (~200 MB); 50% (384 MB
+    # of heap) is plenty for a handful of users. Measured: README, "SSO example (Keycloak)".
+    mem_limit: 768m
+    memswap_limit: 768m
+    # Not read-only, unlike the Runner: with build options such as KC_DB set, Keycloak
+    # rebuilds part of itself in /opt/keycloak/lib on start. In production, build an image
+    # once (`kc.sh build`) and run it with --optimized on a read-only filesystem.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:                             # as in compose.yaml (anchors don't cross files)
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+# Created by `make sso` and git-ignored, like the other secrets.
+secrets:
+  oidc_client_secret:
+    file: .secrets/sso/oidc-client-secret
+  keycloak_admin_password:
+    file: .secrets/sso/keycloak-admin-password
+  keycloak_demo_password:
+    file: .secrets/sso/demo-password
+  keycloak_tls_cert:
+    file: .secrets/tls/keycloak.crt
+  keycloak_tls_key:
+    file: .secrets/tls/keycloak.key
+
+volumes:
+  keycloak-data:

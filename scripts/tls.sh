@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Creates (or renews) the local certificate authority and GitLab's HTTPS certificate in
-# .secrets/tls/. Called by bootstrap.sh. Prints "renewed" if it wrote a new certificate, and
-# "new-ca" if it had to replace an existing CA.
+# .secrets/tls/, plus Keycloak's when the SSO example is on. Called by bootstrap.sh. Prints
+# "renewed" if it wrote a new certificate, and "new-ca" if it had to replace an existing CA.
 #
 # The CA is name-constrained: it can only issue certificates for localhost, 127.0.0.0/8, the
 # "gitlab" service name and GITLAB_HOST. If its key ever leaked, it still couldn't be used
@@ -28,6 +28,7 @@ docker run --rm --network none -v "$ROOT_DIR:/repo:ro" --entrypoint test "$image
 
 docker run --rm -i --network none --user "$(id -u):$(id -g)" \
   -v "$tls_dir:/tls" -e GITLAB_HOST="${GITLAB_HOST:-localhost}" \
+  -e KEYCLOAK_CERT="$(sso_enabled && echo 1 || echo 0)" \
   --entrypoint bash "$image" -s <<'EOF'
 set -euo pipefail
 umask 077
@@ -55,34 +56,53 @@ if [ ! -s ca.key ] || ! $openssl x509 -in ca.crt -noout -checkend 2592000 >/dev/
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" \
     -addext "nameConstraints=critical,permitted;${constraints//,/,permitted;}" 2>/dev/null
-  rm -f gitlab.crt   # a new CA means a new server certificate
+  rm -f gitlab.crt keycloak.crt   # a new CA means new server certificates
 fi
 
-# Server certificate: valid 397 days, the most browsers accept. Renewed within 30 days of
-# expiry, or when the names it must cover have changed.
+# Server certificates: valid 397 days, the most browsers accept. Each is renewed within 30
+# days of expiry, or when the names it must cover have changed.
+#   issue FILE_PREFIX COMMON_NAME SUBJECT_ALT_NAMES
+issue() {
+  local name=$1 cn=$2 san=$3 current wanted
+  current=$($openssl x509 -in "$name.crt" -noout -ext subjectAltName 2>/dev/null | tail -n 1 | tr -d ' ' || true)
+  wanted=$(printf '%s' "$san" | sed 's/IP:/IPAddress:/g')
+  if [ -s "$name.key" ] && $openssl x509 -in "$name.crt" -noout -checkend 2592000 >/dev/null 2>&1 &&
+     [ "$(printf '%s' "$current" | tr ',' '\n' | sort | tr '\n' ',')" = \
+       "$(printf '%s' "$wanted" | tr ',' '\n' | sort | tr '\n' ',')" ]; then
+    return 0
+  fi
+  $openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$name.key" -out "$name.csr" -subj "/CN=$cn" 2>/dev/null
+  printf '%s\n' "subjectAltName=$san" "extendedKeyUsage=serverAuth" \
+    "keyUsage=critical,digitalSignature" "basicConstraints=critical,CA:FALSE" > "$name.ext"
+  $openssl x509 -req -in "$name.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
+    -days 397 -extfile "$name.ext" -out "$name.crt" 2>/dev/null
+  rm -f "$name.csr" "$name.ext"
+  echo renewed
+}
+
 san=""
 for i in $ips; do san="$san,IP:$i"; done
 for n in $dns; do san="$san,DNS:$n"; done
-san=${san#,}
-current_san=$($openssl x509 -in gitlab.crt -noout -ext subjectAltName 2>/dev/null | tail -n 1 | tr -d ' ' || true)
-wanted_san=$(printf '%s' "$san" | sed 's/IP:/IPAddress:/g')
-if [ ! -s gitlab.key ] || ! $openssl x509 -in gitlab.crt -noout -checkend 2592000 >/dev/null 2>&1 ||
-   [ "$(printf '%s' "$current_san" | tr ',' '\n' | sort | tr '\n' ',')" != \
-     "$(printf '%s' "$wanted_san" | tr ',' '\n' | sort | tr '\n' ',')" ]; then
-  $openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-    -keyout gitlab.key -out gitlab.csr -subj "/CN=$GITLAB_HOST" 2>/dev/null
-  printf '%s\n' "subjectAltName=$san" "extendedKeyUsage=serverAuth" \
-    "keyUsage=critical,digitalSignature" "basicConstraints=critical,CA:FALSE" > gitlab.ext
-  $openssl x509 -req -in gitlab.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
-    -days 397 -extfile gitlab.ext -out gitlab.crt 2>/dev/null
-  rm -f gitlab.csr gitlab.ext
-  echo renewed
+issue gitlab "$GITLAB_HOST" "${san#,}"
+
+# Keycloak, for the optional SSO example (compose.sso.yaml). keycloak.localhost is inside
+# the CA's "localhost" constraint, which also covers its subdomains, so no new CA is needed.
+if [ "$KEYCLOAK_CERT" = 1 ]; then
+  issue keycloak keycloak.localhost DNS:keycloak.localhost
+  # Keycloak runs as user 1000 and can't read a 0600 file owned by your user. The key stays
+  # private on the host all the same: .secrets/ is readable only by you.
+  chmod 644 keycloak.key
 fi
+
 # Certificates are public; only the keys stay private. (The runner reads ca.crt as a root
 # user without capabilities, which can't read another user's 0600 file.)
 chmod 644 ca.crt gitlab.crt
+[ ! -f keycloak.crt ] || chmod 644 keycloak.crt
 EOF
 
-for f in ca.crt gitlab.crt gitlab.key; do
+files=(ca.crt gitlab.crt gitlab.key)
+! sso_enabled || files+=(keycloak.crt keycloak.key)
+for f in "${files[@]}"; do
   [ -s "$tls_dir/$f" ] || die "the certificate step didn't create .secrets/tls/$f"
 done

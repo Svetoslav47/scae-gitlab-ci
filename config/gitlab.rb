@@ -1,6 +1,13 @@
 # GitLab Omnibus settings, applied on every container start: the basics, then the tuning.
 from_file '/scae-config/base.rb'
 
+# Sign-in through Keycloak, only when the optional SSO example is on (compose.sso.yaml).
+if ENV['SCAE_SSO_ISSUER']
+  from_file '/scae-config/sso.rb'
+else
+  File.delete('/etc/gitlab/trusted-certs/scae-local-ca.crt') if File.exist?('/etc/gitlab/trusted-certs/scae-local-ca.crt')
+end
+
 # ---------------------------------------------------------------------------------------
 # Memory: tuned for a small team on a host with 8 GB RAM shared with other services.
 # Based on GitLab's "Running GitLab in a memory-constrained environment" guide.

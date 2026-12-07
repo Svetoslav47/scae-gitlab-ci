@@ -19,6 +19,9 @@ system_id=$(docker compose run --rm --no-deps -T --entrypoint cat runner \
   /etc/gitlab-runner/.runner_system_id 2>/dev/null || true)
 
 docker compose down -v --remove-orphans
+# Keycloak's data, if the SSO example was used and is off now (when it's on, `down -v` above
+# already removed it).
+docker volume rm scae-gitlab_keycloak-data >/dev/null 2>&1 || true
 
 if [ -n "$system_id" ]; then
   label="com.gitlab.gitlab-runner.runner.system_id=$system_id"
