@@ -66,6 +66,8 @@ make verify           # definition of done, security checks, and a fresh pipelin
 make verify-restart   # the same, around a docker compose down + up
 ```
 
+Optional: `make sso` adds sign-in through Keycloak; see [SSO example](#sso-example-keycloak).
+
 ## Using it
 
 ### Clone and push
@@ -271,12 +273,24 @@ Trusting it is low-risk: the CA is **name-constrained** to `localhost`, `gitlab`
 An optional extra, off by default: signing in to GitLab through an identity provider, with [Keycloak](https://www.keycloak.org/) 26.8.2 standing in for the organisation's. It shows the GitLab side of SSO working end to end. It isn't a production identity system; the limits are at the end of this section.
 
 ```sh
-make sso         # adds Keycloak, and a "Keycloak" button on GitLab's sign-in page (~3 min)
+make sso         # adds Keycloak, and a "Keycloak" button on GitLab's sign-in page (~3 min;
+                 # runs `make up` too, so it also works as the very first command)
 make verify-sso  # 12 checks, including a real sign-in and a disabled user locked out
 make sso-off     # removes both again; Keycloak's users are kept for the next `make sso`
 ```
 
-**Try it.** Open https://localhost:8929, choose **Keycloak** and sign in as `alice`, with the password in `.secrets/sso/demo-password`. GitLab creates her account on the first sign-in. Then open Keycloak's admin console at https://keycloak.localhost:8443/admin (user `admin`, password in `.secrets/sso/keycloak-admin-password`), switch to the **scae** realm and turn alice off under **Users**. She can't sign in to GitLab any more. That's what SSO is for when someone leaves: one switch, in one place.
+**Try it.**
+
+1. Get the two passwords:
+   ```sh
+   cat .secrets/sso/demo-password            # alice, the demo user
+   cat .secrets/sso/keycloak-admin-password  # admin, for Keycloak's admin console
+   ```
+2. Open https://localhost:8929, choose **Keycloak** under the sign-in form, and sign in as `alice`. GitLab creates her account on this first sign-in. The browser warns about the certificate once for each address (GitLab's and Keycloak's); accept it, or trust the local CA once ([HTTPS in the browser](#https-in-the-browser)).
+3. Sign out of GitLab. Open https://keycloak.localhost:8443/admin and sign in as `admin`. Switch from the **master** realm to **scae** (the realm menu at the top left, or **Manage realms**), open **Users → alice** and turn **Enabled** off.
+4. Try step 2 again: Keycloak answers "Account is disabled" and GitLab never lets her in. That's what SSO is for when someone leaves: one switch, in one place.
+
+**Add your own user** in the **scae** realm, not **master** (master holds Keycloak's own admins, and GitLab doesn't accept its users): **Users → Add user**, with a username, email, first and last name (Keycloak asks for the names at first sign-in otherwise), then **Credentials → Set password** with **Temporary** off.
 
 **How it works**
 
