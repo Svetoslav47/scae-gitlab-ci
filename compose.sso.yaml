@@ -74,6 +74,11 @@ services:
       - ./sso/realm-scae.json:/opt/keycloak/data/import/realm-scae.json:ro
       - ./sso/theme/scae:/opt/keycloak/themes/scae:ro   # the sign-in page's look
       - keycloak-data:/opt/keycloak/data   # the realm, users and sessions
+    tmpfs:
+      # Keycloak keeps gzipped copies of theme files here, named by Keycloak's version, not
+      # by their content. On the data volume they'd outlive a theme change, and browsers
+      # (which ask for gzip) would get the old files. In memory, they're rebuilt on each start.
+      - /opt/keycloak/data/tmp:uid=1000,gid=0,mode=0770
     healthcheck:
       # The image has no curl; bash's /dev/tcp asks the management port directly.
       test:

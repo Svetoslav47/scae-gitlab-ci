@@ -172,7 +172,8 @@ a('</g>')
 
 # Recovery: the parachute on the descent.
 cx, cy = 1372, traj_y(1372) - 40
-a(f'<g class="chute" transform="translate({cx} {cy:.0f})"><g>'
+# The animation goes on the inner group: a CSS transform would replace the translate().
+a(f'<g transform="translate({cx} {cy:.0f})"><g class="chute">'
   '<path d="M-22 0 Q0 -28 22 0 Q11 -6 0 0 Q-11 -6 -22 0Z" fill="#ff8a3d" fill-opacity=".85"/>'
   '<path d="M-22 0 L0 26 M22 0 L0 26 M0 0 L0 26" stroke="#c9d4ff" stroke-opacity=".6" stroke-width=".8"/>'
   '<rect x="-2.5" y="26" width="5" height="12" rx="2" fill="#f4f6ff"/></g></g>')
