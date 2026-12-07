@@ -493,7 +493,7 @@ Everything this setup creates can be found by label. Compose resources carry the
 
 The first such run found one problem, now fixed. With the clone outside the home folder, the run failed late with a confusing error, because Colima's VM couldn't see that folder. `make up` now checks this first and says what to do.
 
-**The SSO example.** On the main setup: `make sso`, then `make verify-sso` (12 of 12 passed), the full `make verify` with SSO on, `make sso-off` and `make sso` again (alice kept her single account), and `make verify-restart` with SSO on.
+**The SSO example.** On an empty machine (a new 8 GB, 4-CPU Colima VM with no images or volumes, and a fresh `git clone`), `make sso` as the very first command built everything in 8½ minutes, including the image downloads. Then `make verify-sso` passed 12 of 12 and `make verify` passed all checks. Peak memory during that first start: GitLab 3.2 GiB, Keycloak 0.5 GiB, with 0 OOM kills. On the main setup also: `make sso-off` and `make sso` again (alice kept her single account), and `make verify-restart` with SSO on.
 
 **Checks that were shown to fail when they should.** A check that can't fail proves nothing, so each was also run against a broken setup:
 
