@@ -94,6 +94,16 @@ api PUT /application/settings \
   --data default_snippet_visibility=private \
   --data 'restricted_visibility_levels[]=public' >/dev/null
 
+# --- SSO example: Keycloak realm settings ------------------------------------------------
+# Keycloak imports sso/realm-scae.json only once, when the realm doesn't exist yet. Its
+# settings (password policy, sign-in theme and so on, but not users or clients, which people
+# change in Keycloak) are applied again on every run, like GitLab's instance settings above.
+if sso_enabled; then
+  log "Applying the Keycloak realm settings from sso/realm-scae.json"
+  kc_api PUT "" "$(jq -c 'del(.users, .clients)' sso/realm-scae.json)" >/dev/null ||
+    die "could not apply the realm settings to Keycloak"
+fi
+
 # --- Runner -------------------------------------------------------------------------------
 # Every setting of the registered runner. config.toml is written by `register` and holds the
 # runner's token, so it isn't kept in git; instead, a fingerprint of these settings is stored

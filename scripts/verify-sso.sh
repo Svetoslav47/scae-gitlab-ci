@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Checks the optional SSO example end to end, the way a person would use it:
 #   - Keycloak is up, over HTTPS from the local CA, reachable by the browser and by GitLab
-#   - alice signs in to GitLab through Keycloak, and gets one GitLab account, linked to her
-#     Keycloak user ID
-#   - once alice is disabled in Keycloak, she can't sign in to GitLab any more (a leaver)
-# alice is enabled again at the end. Exits non-zero if any check fails.
+#   - a user signs in to GitLab through Keycloak, and gets one GitLab account, linked to
+#     their Keycloak user ID
+#   - once disabled in Keycloak, they can't sign in to GitLab any more (a leaver)
+# It uses a throwaway user with a random password, not alice (whom people may change or
+# delete), and removes it from Keycloak and GitLab at the end. Exits non-zero if any check
+# fails.
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
@@ -25,8 +27,22 @@ check() { # check "description" command...
 # curl for the sign-in flow: trusts only the local CA, keeps cookies in a jar, and doesn't
 # follow redirects, so each step can be checked.
 jar=$(mktemp)
-trap 'rm -f "$jar"' EXIT
 browser() { gcurl -s -c "$jar" -b "$jar" "$@"; }
+
+# The throwaway user. Its password is in a temporary file, readable only by you.
+test_user="sso-check-$(openssl rand -hex 3)"
+password_file=$(mktemp)
+openssl rand -base64 18 | tr -d '/+=\n' > "$password_file"
+test_user_id=""
+
+cleanup() {
+  local gitlab_id
+  rm -f "$jar" "$password_file"
+  [ -z "$test_user_id" ] || kc_api DELETE "/users/$test_user_id" >/dev/null || true
+  gitlab_id=$(api GET "/users?username=$test_user" 2>/dev/null | jq -r '.[0].id // empty' || true)
+  [ -z "$gitlab_id" ] || api DELETE "/users/$gitlab_id?hard_delete=true" >/dev/null || true
+}
+trap cleanup EXIT
 
 # Signs in to GitLab as USER through Keycloak, as a browser would. Succeeds only if GitLab
 # ends up with a session for that user.
@@ -58,23 +74,15 @@ sign_in() {
   [ "$(browser "$API/user" | jq -r .username)" = "$user" ]
 }
 
-# Keycloak's admin API, as its admin. The password goes to curl through stdin.
-kc_token() {
-  printf '%s' "$(<"$SSO_DIR/keycloak-admin-password")" |
-    gcurl -sf "$KEYCLOAK_URL/realms/master/protocol/openid-connect/token" \
-      --data grant_type=password --data client_id=admin-cli --data username=admin \
-      --data-urlencode password@- | jq -r .access_token
+create_test_user() {
+  kc_api POST /users "$(jq -nc --arg u "$test_user" --rawfile p "$password_file" '{
+    username: $u, enabled: true, email: "\($u)@example.com", emailVerified: true,
+    firstName: "SSO", lastName: "Check",
+    credentials: [{type: "password", value: $p, temporary: false}]}')" >/dev/null &&
+    test_user_id=$(kc_api GET "/users?username=$test_user&exact=true" | jq -r '.[0].id // empty') &&
+    [ -n "$test_user_id" ]
 }
-kc_api() { # kc_api METHOD PATH [curl args...]
-  local method=$1 path=$2; shift 2
-  gcurl -sf -X "$method" -H @<(printf 'Authorization: Bearer %s\n' "$(kc_token)") \
-    "$KEYCLOAK_URL/admin/realms/$KEYCLOAK_REALM$path" "$@"
-}
-alice_id() { kc_api GET '/users?username=alice&exact=true' | jq -r '.[0].id'; }
-set_alice_enabled() {
-  kc_api PUT "/users/$(alice_id)" -H 'Content-Type: application/json' \
-    --data "{\"enabled\": $1}" >/dev/null
-}
+set_test_user_enabled() { kc_api PUT "/users/$test_user_id" "{\"enabled\": $1}" >/dev/null; }
 
 # --- Checks --------------------------------------------------------------------------------
 keycloak_healthy() {
@@ -100,7 +108,7 @@ password_grant_refused() {
   code=$(printf '%s' "$(<"$SSO_DIR/oidc-client-secret")" |
     gcurl -s -o /dev/null -w '%{http_code}' "$ISSUER/protocol/openid-connect/token" \
       --data grant_type=password --data client_id=gitlab --data-urlencode client_secret@- \
-      --data username=alice --data password=wrong)
+      --data username="$test_user" --data password=wrong)
   [ "$code" = 400 ] || [ "$code" = 401 ]
 }
 # Only Keycloak's HTTPS port is published, on loopback; health and metrics (9000) aren't.
@@ -110,20 +118,33 @@ only_https_published() {
     '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}}:{{.HostPort}}->{{$p}} {{end}}{{end}}')" \
     = "127.0.0.1:8443->8443/tcp " ]
 }
-alice_signs_in() { sign_in alice "$SSO_DIR/demo-password"; }
-# Exactly one GitLab account for alice, linked to her Keycloak user ID (not her username).
-alice_linked_once() {
-  local users
-  users=$(api GET '/users?username=alice')
-  [ "$(jq length <<<"$users")" = 1 ] &&
-    [ "$(jq -r '.[0].identities[] | select(.provider == "openid_connect") | .extern_uid' <<<"$users")" = "$(alice_id)" ]
+# The realm's settings in Keycloak match sso/realm-scae.json (make up applies them).
+password_policy_applied() {
+  [ "$(kc_api GET "" | jq -r .passwordPolicy)" = "$(jq -r .passwordPolicy sso/realm-scae.json)" ]
 }
-disabled_alice_refused() {
-  local rc=0
-  set_alice_enabled false
-  sign_in alice "$SSO_DIR/demo-password" || rc=$?
-  set_alice_enabled true
-  [ "$rc" -ne 0 ]
+# Keycloak's sign-in page uses the "scae" theme, and its background is served. (The page needs
+# a PKCE challenge: the GitLab client requires one. Any valid value will do to show it.)
+theme_applied() {
+  local page css
+  page=$(gcurl -sf "$ISSUER/protocol/openid-connect/auth?client_id=gitlab&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&redirect_uri=$GITLAB_URL/users/auth/openid_connect/callback") || return 1
+  css=$(grep -o '/resources/[^"]*/login/scae/css/scae\.css' <<<"$page" | head -n 1)
+  [ -n "$css" ] &&
+    [ "$(gcurl -sf -o /dev/null -w '%{content_type}' "$KEYCLOAK_URL${css%css/scae.css}img/background.svg")" = image/svg+xml ]
+}
+signs_in() { sign_in "$test_user" "$password_file"; }
+# Exactly one GitLab account for the user, linked to their Keycloak user ID (not the name).
+linked_once() {
+  local users
+  users=$(api GET "/users?username=$test_user")
+  [ "$(jq length <<<"$users")" = 1 ] &&
+    [ "$(jq -r '.[0].identities[] | select(.provider == "openid_connect") | .extern_uid' <<<"$users")" = "$test_user_id" ]
+}
+# Disabled: sign-in refused. Enabled again: sign-in works again. Each step must succeed, so
+# this can't pass just because sign-in is broken.
+disabled_refused() {
+  set_test_user_enabled false || return 1
+  if signs_in; then set_test_user_enabled true; return 1; fi
+  set_test_user_enabled true && signs_in
 }
 
 echo "Keycloak"
@@ -132,14 +153,17 @@ check "Browser reaches Keycloak at $KEYCLOAK_URL, trusting only the local CA" di
 check "GitLab reaches Keycloak at the same address and trusts its certificate" discovery_from_gitlab
 check "Only Keycloak's HTTPS port is published, on 127.0.0.1 (not health/metrics)" only_https_published
 check "The GitLab client can't exchange a password for tokens (browser sign-in only)" password_grant_refused
+check "Realm settings match sso/realm-scae.json (password policy: $(jq -r .passwordPolicy sso/realm-scae.json))" password_policy_applied
+check "Keycloak's sign-in page uses the scae theme" theme_applied
 
 echo
 echo "Sign-in"
 check "GitLab's sign-in page offers Keycloak" sign_in_button
-check "alice signs in to GitLab through Keycloak" alice_signs_in
-check "Signing in again reuses the same account" alice_signs_in
-check "alice has one GitLab account, linked to her Keycloak user ID" alice_linked_once
-check "alice disabled in Keycloak can't sign in to GitLab (then enabled again)" disabled_alice_refused
+create_test_user || die "could not create the test user $test_user in Keycloak"
+check "$test_user (a new Keycloak user) signs in to GitLab through Keycloak" signs_in
+check "Signing in again reuses the same account" signs_in
+check "$test_user has one GitLab account, linked to their Keycloak user ID" linked_once
+check "Disabled in Keycloak, $test_user can't sign in to GitLab; enabled again, they can" disabled_refused
 
 echo
 if [ "$failures" -eq 0 ]; then ok "All SSO checks passed"; else fail "$failures check(s) failed"; exit 1; fi

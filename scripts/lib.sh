@@ -60,6 +60,38 @@ KEYCLOAK_REALM="scae"
 # curl against GitLab, trusting only the local CA (never --insecure).
 gcurl() { curl --cacert "$CA_FILE" "$@"; }
 
+# Keycloak's admin API, as its admin, for the SSO example. The password goes to curl through
+# stdin and the token through a pipe, so neither appears in curl's arguments.
+kc_token() {
+  printf '%s' "$(<"$SECRETS_DIR/sso/keycloak-admin-password")" |
+    gcurl -sf "$KEYCLOAK_URL/realms/master/protocol/openid-connect/token" \
+      --data grant_type=password --data client_id=admin-cli --data username=admin \
+      --data-urlencode password@- | jq -r .access_token
+}
+# kc_api METHOD PATH [JSON]  -> prints the response body; fails on HTTP errors.
+# PATH is inside the realm. Retries while Keycloak finishes starting (connection refused,
+# 5xx, or no token yet), like api() does for GitLab.
+kc_api() {
+  local method=$1 path=$2 json=${3:-} out code token data=()
+  [ -z "$json" ] || data=(-H 'Content-Type: application/json' --data-binary "$json")
+  for _ in 1 2 3 4 5 6; do
+    token=$(kc_token 2>/dev/null || true)
+    if [ -n "$token" ] && [ "$token" != null ]; then
+      out=$(gcurl -sS -X "$method" -H @<(printf 'Authorization: Bearer %s\n' "$token") \
+        -w $'\n%{http_code}' "$KEYCLOAK_URL/admin/realms/$KEYCLOAK_REALM$path" \
+        ${data[@]+"${data[@]}"}) || true
+      code=${out##*$'\n'}
+      case $code in
+        2??) printf '%s' "${out%$'\n'*}"; return 0 ;;
+        5??|000) ;;
+        *) fail "Keycloak $method $path -> HTTP $code: ${out%$'\n'*}"; return 1 ;;
+      esac
+    fi
+    sleep 5
+  done
+  fail "Keycloak $method $path -> no answer after retries"; return 1
+}
+
 # The admin token as a header, for `curl -H @<(token_header)`. curl reads it from a pipe, so
 # the token never appears in curl's arguments, which any local user can see with `ps`.
 token_header() { printf 'PRIVATE-TOKEN: %s\n' "$(<"$TOKEN_FILE")"; }

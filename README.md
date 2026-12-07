@@ -129,7 +129,7 @@ Everything that can differ between machines is in `.env`, created from [`.env.ex
 | `make measure LABEL=…` | Measures memory the same way every time and writes `docs/memory/LABEL.md`. Restarts GitLab; takes about 8 minutes. |
 | `make measure-baseline` | The same measurement with GitLab's default memory settings, for comparison. Writes `docs/memory/1-default.md`. |
 | `make sso` / `make sso-off` | Turn the optional [SSO example](#sso-example-keycloak) (Keycloak) on or off. |
-| `make verify-sso` | Checks the SSO example: Keycloak over HTTPS, a real sign-in through it, and a disabled user locked out. |
+| `make verify-sso` | Checks the SSO example: Keycloak over HTTPS, a real sign-in through it, and a disabled user locked out. It uses a throwaway user, which it removes afterwards. |
 | `make status` / `make logs` | Container state and health / follow the logs. |
 | `make help` | Lists all commands. |
 | `make down` | Stops and removes the containers. **Data is kept.** |
@@ -272,7 +272,7 @@ An optional extra, off by default: signing in to GitLab through an identity prov
 
 ```sh
 make sso         # adds Keycloak, and a "Keycloak" button on GitLab's sign-in page (~3 min)
-make verify-sso  # 10 checks, including a real sign-in and a disabled user locked out
+make verify-sso  # 12 checks, including a real sign-in and a disabled user locked out
 make sso-off     # removes both again; Keycloak's users are kept for the next `make sso`
 ```
 
@@ -281,7 +281,9 @@ make sso-off     # removes both again; Keycloak's users are kept for the next `m
 **How it works**
 
 - **Off means off.** `make sso` adds [`compose.sso.yaml`](compose.sso.yaml) to `COMPOSE_FILE` in `.env`, so every `docker compose` command and `make` target includes it. `compose.yaml` itself is unchanged, and with SSO off none of it runs: no container, no sign-in button, and the local CA is removed from GitLab's trust store.
-- **No clicks in Keycloak.** The realm, with the GitLab client and the user alice, is defined in [`sso/realm-scae.json`](sso/realm-scae.json) and imported on Keycloak's first start. The client secret and the passwords are generated into `.secrets/sso/` and filled in at import, so none of them is in git.
+- **No clicks in Keycloak.** The realm, with the GitLab client and the user alice, is defined in [`sso/realm-scae.json`](sso/realm-scae.json) and imported on Keycloak's first start. The client secret and the passwords are generated into `.secrets/sso/` and filled in at import, so none of them is in git. Keycloak imports a realm only once, so every `make up` applies the file's realm settings again (password policy, theme, title), like GitLab's instance settings; users and clients are left as people changed them in Keycloak.
+- **Passwords** need at least 8 characters and can't be the username. Repeated wrong passwords lock the account for a while (brute-force protection).
+- **The sign-in page** uses its own theme, [`sso/theme/scae`](sso/theme/scae): Keycloak's standard page with an original background, a rocket's flight from liftoff to the parachute, drawn in code by [`sso/make-background.py`](sso/make-background.py). The font, Space Grotesk (SIL Open Font License), is served by Keycloak itself, so the page loads nothing from other sites.
 - **The OpenID Connect settings** are in [`config/sso.rb`](config/sso.rb):
   - The authorization code flow, with a client secret and PKCE, so a stolen code can't be redeemed elsewhere.
   - GitLab accounts are keyed by Keycloak's user ID (`sub`), not the username, so renaming someone in Keycloak doesn't give them a second account.
@@ -477,7 +479,7 @@ Everything this setup creates can be found by label. Compose resources carry the
 
 The first such run found one problem, now fixed. With the clone outside the home folder, the run failed late with a confusing error, because Colima's VM couldn't see that folder. `make up` now checks this first and says what to do.
 
-**The SSO example.** On the main setup: `make sso`, then `make verify-sso` (10 of 10 passed), the full `make verify` with SSO on, `make sso-off` and `make sso` again (alice kept her single account), and `make verify-restart` with SSO on.
+**The SSO example.** On the main setup: `make sso`, then `make verify-sso` (12 of 12 passed), the full `make verify` with SSO on, `make sso-off` and `make sso` again (alice kept her single account), and `make verify-restart` with SSO on.
 
 **Checks that were shown to fail when they should.** A check that can't fail proves nothing, so each was also run against a broken setup:
 

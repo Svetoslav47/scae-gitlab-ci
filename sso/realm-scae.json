@@ -1,12 +1,13 @@
 {
   "realm": "scae",
-  "displayName": "SCAE (SSO example)",
+  "displayName": "SCAE",
   "enabled": true,
   "sslRequired": "all",
   "registrationAllowed": false,
   "resetPasswordAllowed": false,
   "bruteForceProtected": true,
-  "passwordPolicy": "length(12) and notUsername",
+  "passwordPolicy": "length(8) and notUsername",
+  "loginTheme": "scae",
   "clients": [
     {
       "clientId": "gitlab",

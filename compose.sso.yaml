@@ -34,7 +34,9 @@ services:
         exec /opt/keycloak/bin/kc.sh "$$@"
       - kc.sh
     # --import-realm creates the "scae" realm from sso/realm-scae.json on the first start and
-    # leaves it alone afterwards, so changes made in Keycloak persist.
+    # leaves it alone afterwards, so users added in Keycloak persist. The realm's settings
+    # (not its users or clients) are applied again by every `make up`, so edits to them in
+    # the file take effect.
     command: [start, --import-realm]
     environment:
       KC_HOSTNAME: https://keycloak.localhost:8443
@@ -67,6 +69,7 @@ services:
       - keycloak_tls_key
     volumes:
       - ./sso/realm-scae.json:/opt/keycloak/data/import/realm-scae.json:ro
+      - ./sso/theme/scae:/opt/keycloak/themes/scae:ro   # the sign-in page's look
       - keycloak-data:/opt/keycloak/data   # the realm, users and sessions
     healthcheck:
       # The image has no curl; bash's /dev/tcp asks the management port directly.
