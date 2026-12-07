@@ -51,6 +51,9 @@ services:
       # The temporary admin of Keycloak's own "master" realm (console: /admin).
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       JAVA_OPTS_KC_HEAP: -XX:MaxRAMPercentage=50 -XX:MaxHeapFreeRatio=40
+      # Browsers may keep theme files (sso/theme) for an hour, not Keycloak's default 30 days:
+      # their address doesn't change when the theme does, so a long cache hides changes.
+      KC_SPI_THEME__STATIC_MAX_AGE: "3600"
       # Used in sso/realm-scae.json for GitLab's redirect address.
       GITLAB_URL: https://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}
     ports:
