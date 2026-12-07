@@ -48,18 +48,20 @@ registration_tokens_off() { [ "$(setting allow_runner_registration_token)" = fal
 git_password_off()     { [ "$(setting password_authentication_enabled_for_git)" = false ]; }
 https_trusted()  { gcurl -sf -o /dev/null "$GITLAB_URL/users/sign_in"; }
 # Without the local CA the certificate must be rejected (curl exit 60), proving it's real TLS
-# checked against that CA, not something any client would accept.
-# The client trusts only an unrelated, freshly made CA (and no system CAs), so this holds even
-# on a machine where the local CA was added to the system trust store.
+# checked against that CA, not something any client would accept. The client trusts only an
+# unrelated, freshly made CA. It runs inside the GitLab container, with GitLab's OpenSSL curl,
+# against the same HTTPS server: on the host, macOS's curl also trusts the system keychain,
+# so it would accept the certificate on a Mac where someone trusted the local CA.
 https_untrusted_rejected() {
-  local tmp rc=0
-  tmp=$(mktemp -d); mkdir "$tmp/no-system-cas"
-  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key" -out "$tmp/other-ca.crt" \
-    -days 1 -subj "/CN=unrelated CA" >/dev/null 2>&1
-  curl -s -o /dev/null --cacert "$tmp/other-ca.crt" --capath "$tmp/no-system-cas" \
-    "$GITLAB_URL/users/sign_in" || rc=$?
-  rm -r "$tmp"
-  [ "$rc" -eq 60 ]
+  # shellcheck disable=SC2016 # expanded by the container's shell, not here
+  docker compose exec -T -e PORT="${GITLAB_HTTP_PORT:-8929}" gitlab bash -c '
+    tmp=$(mktemp -d); mkdir "$tmp/no-system-cas"; rc=0
+    /opt/gitlab/embedded/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+      -nodes -keyout "$tmp/key" -out "$tmp/other-ca.crt" -days 1 -subj "/CN=unrelated CA" 2>/dev/null
+    /opt/gitlab/embedded/bin/curl -s -o /dev/null --cacert "$tmp/other-ca.crt" \
+      --capath "$tmp/no-system-cas" "https://localhost:$PORT/users/sign_in" || rc=$?
+    rm -r "$tmp"
+    [ "$rc" -eq 60 ]'
 }
 plain_http_refused() {
   [ "$(curl -s -o /dev/null -w '%{http_code}' "http://${GITLAB_HOST:-localhost}:${GITLAB_HTTP_PORT:-8929}/")" = 400 ]

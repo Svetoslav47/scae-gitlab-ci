@@ -82,7 +82,10 @@ ensure_admin_token
 
 # --- Instance settings --------------------------------------------------------------------
 # Stored in GitLab's database, not gitlab.rb, so they're enforced through the API on every
-# run. Anything changed by hand in the Admin area is put back.
+# run. Anything changed by hand in the Admin area is put back. The last one: without it, the
+# Web IDE falls back to serving its extension code from GitLab's own origin when the separate
+# extension domain is unreachable, which GitLab itself flags as a security risk in the Admin
+# area. Off, the Web IDE needs that domain (cdn.web-ide.gitlab-static.net) to be reachable.
 log "Applying instance security settings"
 api PUT /application/settings \
   --data signup_enabled=false \
@@ -92,7 +95,8 @@ api PUT /application/settings \
   --data default_project_visibility=private \
   --data default_group_visibility=private \
   --data default_snippet_visibility=private \
-  --data 'restricted_visibility_levels[]=public' >/dev/null
+  --data 'restricted_visibility_levels[]=public' \
+  --data vscode_extension_marketplace_single_origin_fallback_enabled=false >/dev/null
 
 # --- SSO example: Keycloak realm settings ------------------------------------------------
 # Keycloak imports sso/realm-scae.json only once, when the realm doesn't exist yet. Its
